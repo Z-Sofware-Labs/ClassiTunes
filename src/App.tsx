@@ -62,7 +62,17 @@ export default function App() {
     const map = new Map<string, string>();
     for (let i = 0; i < tracks.length; i++) {
       const t = tracks[i];
-      const key = normalizeSearchText(`${t.title || ''} ${t.artist || ''} ${t.album || ''} ${t.genre || ''}`);
+      const key = normalizeSearchText([
+        t.title, t.artist, t.album, t.genre, t.composer, t.albumArtist, t.publisher, t.lyrics, t.comments,
+        t.year != null ? String(t.year) : '',
+        t.trackNumber != null ? String(t.trackNumber) : '',
+        t.discNumber != null ? String(t.discNumber) : '',
+        t.format,
+        t.bpm != null ? String(t.bpm) : '',
+        t.mediaKind,
+        t.bitrate != null ? String(t.bitrate) : '',
+        t.sampleRate != null ? String(t.sampleRate) : '',
+      ].filter(Boolean).join(' '));
       map.set(t.id, key);
     }
     return map;
@@ -1310,8 +1320,8 @@ export default function App() {
             return prev;
           });
 
-          // If audio URL was resolved via hydration and wasn't playing yet, start playback
-          if (hydrated.audioUrl && (!track.audioUrl || track.audioUrl !== hydrated.audioUrl)) {
+          // If audio URL was missing initially and resolved via hydration, start playback now
+          if (hydrated.audioUrl && !track.audioUrl) {
             void audioEngine.playTrack(hydrated.audioUrl, track.replayGainDb, track.filePath, { sizeBytes: track.sizeBytes });
           }
 
@@ -1438,12 +1448,10 @@ export default function App() {
       list = list.filter(t => {
         const key = searchIndexMap.get(t.id);
         if (key) return key.includes(q);
-        return (
-          normalizeSearchText(t.title).includes(q) ||
-          normalizeSearchText(t.artist).includes(q) ||
-          normalizeSearchText(t.album).includes(q) ||
-          normalizeSearchText(t.genre).includes(q)
-        );
+        return normalizeSearchText([
+          t.title, t.artist, t.album, t.genre, t.composer, t.albumArtist, t.publisher, t.lyrics, t.comments,
+          t.year, t.trackNumber, t.discNumber, t.format, t.bpm, t.mediaKind, t.bitrate, t.sampleRate
+        ].filter(Boolean).join(' ')).includes(q);
       });
     }
 
