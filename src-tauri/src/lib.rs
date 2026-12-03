@@ -2687,6 +2687,136 @@ async fn read_clipboard_native() -> Result<Option<String>, String> {
 }
 
 
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeTrackDragPayload {
+    phase: String,
+    track_ids: Vec<String>,
+    client_x: i32,
+    client_y: i32,
+}
+
+#[cfg(target_os = "windows")]
+static NATIVE_TRACK_DRAG_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "windows")]
+fn set_cursor_from_rust(valid_target: bool) -> Result<(), String> {
+    use windows::Win32::UI::WindowsAndMessaging::{CreateCursor, SetCursor, LoadCursorW, HCURSOR, IDC_ARROW};
+
+    unsafe {
+        let cursor: HCURSOR;
+        if valid_target {
+            let mut xor_mask = vec![0u8; 32 * 4];
+            let mut and_mask = vec![0xFFu8; 32 * 4];
+
+            for y in 7..12 {
+                let start = y * 32;
+                for x in 14..18 {
+                    xor_mask[start + x] = 0xFF;
+                    and_mask[start + x] = 0;
+                }
+            }
+            for y in 14..19 {
+                let start = y * 32;
+                for x in 7..12 {
+                    xor_mask[start + x] = 0xFF;
+                    and_mask[start + x] = 0;
+                }
+            }
+
+            cursor = CreateCursor(None, 16, 16, 32, 32, and_mask.as_ptr() as *const core::ffi::c_void, xor_mask.as_ptr() as *const core::ffi::c_void)
+                .map_err(|e| format!("CreateCursor failed: {e}"))?;
+        } else {
+            cursor = LoadCursorW(None, IDC_ARROW)
+                .map_err(|e| format!("LoadCursorW failed: {e}"))?;
+        }
+        let _ = SetCursor(Some(cursor));
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn set_windows_track_drag_cursor(valid_target: bool) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        set_cursor_from_rust(valid_target)?;
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+fn cancel_windows_track_drag() -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        NATIVE_TRACK_DRAG_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+        set_cursor_from_rust(false)?;
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+fn start_windows_track_drag(app: tauri::AppHandle, window: tauri::WebviewWindow, track_ids: Vec<String>) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::Emitter;
+        use windows::Win32::Foundation::{POINT, HWND};
+        unsafe extern "system" {
+            fn GetCursorPos(point: *mut POINT) -> i32;
+            fn GetAsyncKeyState(v_key: i32) -> i16;
+            fn ScreenToClient(hwnd: HWND, point: *mut POINT) -> i32;
+        }
+        const VK_LBUTTON: i32 = 0x01;
+        if track_ids.is_empty() { return Ok(false); }
+
+        NATIVE_TRACK_DRAG_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
+        let app_handle = app.clone();
+        let hwnd_value = match window.hwnd() { Ok(h) => h.0 as isize, Err(_) => return Ok(false) };
+
+        std::thread::Builder::new()
+            .name("classitunes-track-drag".to_string())
+            .spawn(move || {
+                let mut start_point: Option<POINT> = None;
+                let mut started = false;
+                loop {
+                    if !NATIVE_TRACK_DRAG_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) { break; }
+                    let mut point = POINT::default();
+                    let pos_ok = unsafe { GetCursorPos(&mut point) != 0 };
+                    let left_down = pos_ok && unsafe { GetAsyncKeyState(VK_LBUTTON) } < 0;
+                    if pos_ok {
+                        if left_down {
+                            if let Some(origin) = start_point {
+                                if (point.x - origin.x).abs() >= 6 || (point.y - origin.y).abs() >= 6 {
+                                    let phase = if started { "move" } else { "start" };
+                                    started = true;
+                                    let mut client_point = point;
+                                    unsafe { ScreenToClient(HWND(hwnd_value as *mut core::ffi::c_void), &mut client_point) };
+                                    let _ = app_handle.emit("native-track-drag", NativeTrackDragPayload {
+                                        phase: phase.to_string(), track_ids: track_ids.clone(),
+                                        client_x: client_point.x, client_y: client_point.y,
+                                    });
+                                }
+                            } else { start_point = Some(point); }
+                        } else if started {
+                            let mut client_point = point;
+                            unsafe { ScreenToClient(HWND(hwnd_value as *mut core::ffi::c_void), &mut client_point) };
+                            let _ = app_handle.emit("native-track-drag", NativeTrackDragPayload {
+                                phase: "end".to_string(), track_ids: track_ids.clone(),
+                                client_x: client_point.x, client_y: client_point.y,
+                            });
+                            break;
+                        } else { break; }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                }
+                NATIVE_TRACK_DRAG_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+            })
+            .map_err(|e| format!("Could not start native track drag: {e}"))?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "windows"))]
+    { let _ = (app, window, track_ids); Ok(false) }
+}
+
 #[tauri::command]
 async fn delete_files_batch(file_paths: Vec<String>) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -2884,7 +3014,10 @@ pub fn run() {
             resolve_playable_file_path,
             read_clipboard_native,
             delete_files_batch,
-            set_playback_sleep_inhibit
+            set_playback_sleep_inhibit,
+            start_windows_track_drag,
+            cancel_windows_track_drag,
+            set_windows_track_drag_cursor
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -12,6 +12,7 @@ import { StatusBar } from './components/StatusBar';
 import { evaluateSmartPlaylist } from './utils/smartPlaylist';
 import { normalizeSearchText } from './utils/textUtils';
 import { exportPlaylistToDesktopCsv } from './utils/csvExport';
+import { isInternalDragActive, resetDragCursor, CUSTOM_DROP_PLAYLIST_EVENT, CUSTOM_DROP_DEVICE_EVENT } from './utils/customDrag';
 import { ContextMenu, ContextMenuState } from './components/ContextMenu';
 import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, listConnectedDevices, ejectDevice, syncTracksToDevice, cancelDeviceSync, SyncProgressEvent } from './utils/tauriWindow';
 import { platformInfo } from './utils/platform';
@@ -557,6 +558,22 @@ export default function App() {
   };
 
   // Tauri Native Drag-and-Drop listener
+  // Globally disable HTML5/browser drag initiation (images, rows, text) and always reset cursor on blur
+  useEffect(() => {
+    const preventNativeDragStart = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    const handleWindowBlur = () => {
+      resetDragCursor();
+    };
+    window.addEventListener('dragstart', preventNativeDragStart, true);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      window.removeEventListener('dragstart', preventNativeDragStart, true);
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  }, []);
+
   useEffect(() => {
     if (!isTauri()) return;
 
@@ -569,8 +586,16 @@ export default function App() {
         const webview = getCurrentWebviewWindow();
         const unlistener = await webview.onDragDropEvent(async (event) => {
           if (!isMounted) return;
-          if (event.payload.type === 'enter' || event.payload.type === 'over') {
-            setIsDraggingOverApp(true);
+          // Never trigger Tauri external file drop UI during internal pointer drags
+          if (isInternalDragActive()) {
+            return;
+          }
+          if (event.payload.type === 'enter') {
+            if (event.payload.paths && event.payload.paths.length > 0) {
+              setIsDraggingOverApp(true);
+            }
+          } else if (event.payload.type === 'over') {
+            // Keep overlay visible only if enter already confirmed external OS files
           } else if (event.payload.type === 'leave') {
             setIsDraggingOverApp(false);
           } else if (event.payload.type === 'drop') {
@@ -2531,6 +2556,38 @@ function hashString(str: string): string {
     setPlaylists(reordered);
   }, []);
 
+  const handleDropTracksToDeviceRef = useRef(handleDropTracksToDevice);
+  handleDropTracksToDeviceRef.current = handleDropTracksToDevice;
+  const connectedDevicesRef = useRef(connectedDevices);
+  connectedDevicesRef.current = connectedDevices;
+
+  useEffect(() => {
+    const handleCustomDropPlaylist = (e: Event) => {
+      const customEvent = e as CustomEvent<{ trackIds: string[]; playlistId: string }>;
+      if (customEvent.detail) {
+        handleDropTracksToPlaylist(customEvent.detail.trackIds, customEvent.detail.playlistId);
+      }
+    };
+
+    const handleCustomDropDevice = (e: Event) => {
+      const customEvent = e as CustomEvent<{ trackIds: string[]; deviceId: string }>;
+      const devicesList = connectedDevicesRef.current;
+      if (customEvent.detail && devicesList) {
+        const dev = devicesList.find(d => d.id === customEvent.detail.deviceId);
+        if (dev) {
+          handleDropTracksToDeviceRef.current(customEvent.detail.trackIds, dev);
+        }
+      }
+    };
+
+    window.addEventListener(CUSTOM_DROP_PLAYLIST_EVENT, handleCustomDropPlaylist as EventListener);
+    window.addEventListener(CUSTOM_DROP_DEVICE_EVENT, handleCustomDropDevice as EventListener);
+    return () => {
+      window.removeEventListener(CUSTOM_DROP_PLAYLIST_EVENT, handleCustomDropPlaylist as EventListener);
+      window.removeEventListener(CUSTOM_DROP_DEVICE_EVENT, handleCustomDropDevice as EventListener);
+    };
+  }, []);
+
 
 
   // Helper to extract files from dropped items (handles directories recursively)
@@ -3338,13 +3395,15 @@ function hashString(str: string): string {
   }, [appSettings.defaultMusicPath, tracks]);
 
   // Global Drag and Drop Event Handlers
+  // In Tauri mode, external OS file drops are handled exclusively by webview.onDragDropEvent.
+  // HTML5 drag handlers here only prevent default browser navigation and provide browser-mode fallback for external files.
   const handleDragOverApp = (e: React.DragEvent) => {
     e.preventDefault();
+    if (isTauri() || isInternalDragActive()) {
+      return;
+    }
     if (e.dataTransfer && e.dataTransfer.types) {
       const types = Array.from(e.dataTransfer.types);
-      if (types.includes('application/classiplayer-tracks') || types.includes('application/classiplayer-playlist-id')) {
-        return;
-      }
       if (types.includes('Files')) {
         setIsDraggingOverApp(true);
       }
@@ -3352,6 +3411,7 @@ function hashString(str: string): string {
   };
 
   const handleDragLeaveApp = (e: React.DragEvent) => {
+    if (isTauri()) return;
     if (e.clientX === 0 || e.clientY === 0) {
       setIsDraggingOverApp(false);
     }
@@ -3361,12 +3421,11 @@ function hashString(str: string): string {
     e.preventDefault();
     setIsDraggingOverApp(false);
 
-    if (e.dataTransfer) {
-      const types = Array.from(e.dataTransfer.types || []);
-      if (types.includes('application/classiplayer-tracks') || types.includes('application/classiplayer-playlist-id')) {
-        return;
-      }
+    if (isTauri() || isInternalDragActive()) {
+      return;
+    }
 
+    if (e.dataTransfer && e.dataTransfer.types && Array.from(e.dataTransfer.types).includes('Files')) {
       // Show overlay INSTANTLY on drop before starting file system traversal
       flushSync(() => {
         setIsImportingFiles(true);

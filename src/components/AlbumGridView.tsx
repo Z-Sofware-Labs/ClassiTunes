@@ -6,6 +6,7 @@ import { ImportMusicButton } from './ImportMusicButton';
 import { getCachedArtwork, setCachedArtwork, getArtwork } from '../services/mediaStorage';
 import { resolveNativeCoverUrlSync } from '../utils/tauriWindow';
 import { platformInfo } from '../utils/platform';
+import { beginTrackDragIntent } from '../utils/customDrag';
 
 interface AlbumGridViewProps {
   albums: Album[];
@@ -317,49 +318,32 @@ const AlbumCard = React.memo<{
   return (
     <div
       ref={cardRef}
-      draggable
-      onDragStart={(e) => {
+      data-album-card="true"
+      draggable={false}
+      onDragStart={(e) => e.preventDefault()}
+      onMouseDown={(e) => {
+        if (e.button !== 0) return;
+        const target = e.target as HTMLElement;
+        if (target.closest('button, input, select, textarea, a, svg, .no-drag')) return;
+
         const selectedList = getAllSelectedAlbums ? getAllSelectedAlbums() : [album];
         const selectedAlbums = isSelected && selectedList.length > 1
           ? selectedList
           : [album];
         const allTrackIds = selectedAlbums.flatMap(a => a.tracks.map(t => t.id));
-        const json = JSON.stringify(allTrackIds);
-        e.dataTransfer.setData('application/classiplayer-tracks', json);
-        e.dataTransfer.setData('text/plain', json);
-        e.dataTransfer.effectAllowed = 'all';
-        (window as any).__activeDraggedTrackIds = allTrackIds;
+        const displayTitle = selectedAlbums.length > 1
+          ? `${selectedAlbums.length} Albums (${allTrackIds.length} Songs)`
+          : (album.name || '1 Album');
 
-        try {
-          const badge = document.createElement('div');
-          badge.style.position = 'fixed';
-          badge.style.left = '-9999px';
-          badge.style.top = '-9999px';
-          badge.style.padding = '4px 10px';
-          badge.style.background = '#2563eb';
-          badge.style.color = '#ffffff';
-          badge.style.borderRadius = '6px';
-          badge.style.fontSize = '12px';
-          badge.style.fontWeight = '600';
-          badge.style.boxShadow = '0 4px 12px rgba(0,0,0,0.35)';
-          badge.style.pointerEvents = 'none';
-          badge.style.zIndex = '99999';
-          badge.textContent = selectedAlbums.length > 1
-            ? `${selectedAlbums.length} Albums (${allTrackIds.length} Songs)`
-            : (album.name || '1 Album');
-          document.body.appendChild(badge);
-          e.dataTransfer.setDragImage(badge, 20, 15);
-          setTimeout(() => {
-            if (badge.parentNode) badge.parentNode.removeChild(badge);
-          }, 0);
-        } catch {}
-      }}
-      onDragEnd={() => {
-        (window as any).__activeDraggedTrackIds = null;
+        beginTrackDragIntent({
+          trackIds: allTrackIds,
+          label: displayTitle,
+          startX: e.clientX,
+          startY: e.clientY,
+        });
       }}
       onContextMenu={handleCardContextMenu}
       onClick={handleCardSelect}
-      style={{ WebkitUserDrag: 'element' } as React.CSSProperties}
       className={`group relative flex flex-col p-2.5 rounded-xl transition-colors duration-150 select-none cursor-pointer ${
         isSelected
           ? isLight
@@ -387,6 +371,8 @@ const AlbumCard = React.memo<{
           <img
             src={coverUrl}
             alt={album.name}
+            draggable={false}
+            onDragStart={(e) => e.preventDefault()}
             onError={() => setImgError(true)}
             className="w-full h-full object-cover"
             loading="lazy"
@@ -575,20 +561,27 @@ const AlbumDrawer: React.FC<{
       <div
         key={track.id}
         data-track-row="true"
-        draggable
-        onDragStart={(e) => {
+        draggable={false}
+        onDragStart={(e) => e.preventDefault()}
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          const target = e.target as HTMLElement;
+          if (target.closest('button, input, select, textarea, a, svg, .no-drag')) return;
           e.stopPropagation();
+
           const idsToDrag = isSelected && (selectedTrackIds || []).length > 1
             ? (selectedTrackIds || [])
             : [track.id];
-          const json = JSON.stringify(idsToDrag);
-          e.dataTransfer.setData('application/classiplayer-tracks', json);
-          e.dataTransfer.setData('text/plain', json);
-          e.dataTransfer.effectAllowed = 'all';
-          (window as any).__activeDraggedTrackIds = idsToDrag;
-        }}
-        onDragEnd={() => {
-          (window as any).__activeDraggedTrackIds = null;
+          const label = idsToDrag.length > 1
+            ? `${idsToDrag.length} Songs`
+            : (track.title || '1 Song');
+
+          beginTrackDragIntent({
+            trackIds: idsToDrag,
+            label,
+            startX: e.clientX,
+            startY: e.clientY,
+          });
         }}
         onClick={(e) => handleTrackClick(track, e)}
         onDoubleClick={(e) => {
@@ -604,7 +597,6 @@ const AlbumDrawer: React.FC<{
           }
           if (onTrackContextMenu) onTrackContextMenu(track, e, album.tracks);
         }}
-        style={{ WebkitUserDrag: 'element' } as React.CSSProperties}
         className={`group flex items-center justify-between py-1.5 px-2.5 rounded text-xs transition-colors cursor-pointer select-none ${
           isSelected
             ? 'bg-blue-600 text-white font-medium shadow-sm'
@@ -821,6 +813,7 @@ const AlbumDrawer: React.FC<{
             <img
               src={coverUrl}
               alt={album.name}
+              draggable={false}
               className="w-full h-full object-cover object-center"
               style={{
                 maskImage: 'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.85) 45%, black 100%)',

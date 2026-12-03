@@ -131,3 +131,32 @@ html.no-transparency *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
+
+/* Disable native HTML5/browser dragging on images, rows, and internal UI elements */
+img,
+a,
+tr,
+[data-track-row],
+[data-album-card],
+[data-playlist-id],
+[data-device-id] {
+  -webkit-user-drag: none;
+  user-drag: none;
+}
+
+/* Cursor feedback ONLY while actively performing a custom pointer drag */
+body.is-dragging-tracks,
+body.is-dragging-tracks * {
+  cursor: grabbing !important;
+}
+
+body.is-dragging-tracks-copy,
+body.is-dragging-tracks-copy * {
+  cursor: copy !important;
+}
+
+body.is-dragging-tracks-no-drop,
+body.is-dragging-tracks-no-drop * {
+  cursor: not-allowed !important;
+}
+

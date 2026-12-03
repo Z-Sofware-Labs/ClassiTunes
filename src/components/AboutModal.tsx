@@ -84,6 +84,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
             <img
               src="/app-icon.png"
               alt="ClassiTunes Icon"
+              draggable={false}
               className="relative w-20 h-20 rounded-full shadow-lg object-contain"
             />
           </div>
@@ -103,6 +104,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
             <img
               src="/z-software-logo.png"
               alt="Z Software Labs"
+              draggable={false}
               className="w-3.5 h-3.5 object-contain inline-block -mt-0.5"
             />
             <span className="font-semibold">Z Software Labs.</span>

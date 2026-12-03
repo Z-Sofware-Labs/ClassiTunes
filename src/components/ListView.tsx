@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { ImportMusicButton } from './ImportMusicButton';
 import { platformInfo } from '../utils/platform';
+import { beginTrackDragIntent } from '../utils/customDrag';
 
 interface ListViewProps {
   tracks: Track[];
@@ -247,8 +248,9 @@ interface TrackRowProps {
   onAddSelectedToPlaylist: (playlistId: string, fallbackTrackId: string) => void;
   onTrackContextMenu?: (track: Track, e: React.MouseEvent, navigationTracks?: Track[]) => void;
   handleRowClick: (trackId: string, e: React.MouseEvent) => void;
-  handleDragStart: (e: React.DragEvent, track: Track) => void;
-  handleDragEnd: () => void;
+  onStartCustomDrag: (trackIds: string[], track: Track, initialX: number, initialY: number) => void;
+  selectedTrackIds: string[];
+  checkedTrackIds?: Set<string>;
   setContextMenuTrackId: (id: string | null) => void;
   updateSelectedTrackIds: (ids: string[]) => void;
   isDeviceScope?: boolean;
@@ -277,26 +279,41 @@ const TrackRow = React.memo<TrackRowProps>(({
   onAddSelectedToPlaylist,
   onTrackContextMenu,
   handleRowClick,
-  handleDragStart,
-  handleDragEnd,
+  onStartCustomDrag,
+  selectedTrackIds,
+  checkedTrackIds,
   setContextMenuTrackId,
   updateSelectedTrackIds,
   isDeviceScope = false,
 }) => {
   return (
     <tr
-      draggable
-      onDragStart={(e) => handleDragStart(e, track)}
-      onDragEnd={handleDragEnd}
+      draggable={false}
+      onDragStart={(e) => e.preventDefault()}
       onMouseDown={(e) => {
         if (e.button !== 0) return;
         const target = e.target as HTMLElement;
         if (target.closest('button, input, select, textarea, a, svg, .no-drag')) return;
+
+        const isCheckboxEngaged = (visibleColumns || []).includes('checkbox') && checkedTrackIds && checkedTrackIds.size > 0;
+        let idsToDrag: string[];
+        if (isCheckboxEngaged && (checkedTrackIds!.has(track.id) || selectedTrackIds.includes(track.id) || selectedTrackIds.length <= 1)) {
+          idsToDrag = Array.from(checkedTrackIds!);
+        } else {
+          const currentSelected = selectedTrackIds;
+          idsToDrag = currentSelected.includes(track.id) ? currentSelected : [track.id];
+          if (!currentSelected.includes(track.id)) {
+            updateSelectedTrackIds([track.id]);
+          }
+        }
+
         if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
           if (!isSelected) {
             updateSelectedTrackIds([track.id]);
           }
         }
+
+        onStartCustomDrag(idsToDrag, track, e.clientX, e.clientY);
       }}
       onClick={(e) => handleRowClick(track.id, e)}
       onDoubleClick={() => onPlayTrackRow(track)}
@@ -321,7 +338,6 @@ const TrackRow = React.memo<TrackRowProps>(({
         contentVisibility: 'auto',
         containIntrinsicSize: 'auto 36px',
         contain: 'layout style paint',
-        WebkitUserDrag: 'element',
       } as React.CSSProperties}
     >
       {/* Dynamic Ordered Columns */}
@@ -1434,18 +1450,18 @@ const ListViewComponent: React.FC<ListViewProps> = ({
       }
     };
 
-    const handleGlobalDragEnd = () => {
+    const handleWindowBlur = () => {
       resetDragAndBoxSelection();
     };
 
     window.addEventListener('mousemove', handleGlobalMouseMove);
     window.addEventListener('mouseup', handleGlobalMouseUp);
-    window.addEventListener('dragend', handleGlobalDragEnd);
+    window.addEventListener('blur', handleWindowBlur);
 
     return () => {
       window.removeEventListener('mousemove', handleGlobalMouseMove);
       window.removeEventListener('mouseup', handleGlobalMouseUp);
-      window.removeEventListener('dragend', handleGlobalDragEnd);
+      window.removeEventListener('blur', handleWindowBlur);
     };
   }, []);
 
@@ -1498,55 +1514,16 @@ const ListViewComponent: React.FC<ListViewProps> = ({
     updateSelectedTrackIds(newSelection);
   }, [selectedTrackIds, updateSelectedTrackIds]);
 
-  const handleDragStart = useCallback((e: React.DragEvent, track: Track) => {
-    resetDragAndBoxSelection();
-    const isCheckboxEngaged = (visibleColumns || []).includes('checkbox') && checkedTrackIds && checkedTrackIds.size > 0;
-    let idsToDrag: string[];
-    if (isCheckboxEngaged && (checkedTrackIds!.has(track.id) || selectedTrackIdsRef.current.includes(track.id) || selectedTrackIdsRef.current.length <= 1)) {
-      idsToDrag = Array.from(checkedTrackIds!);
-    } else {
-      const currentSelected = selectedTrackIdsRef.current;
-      idsToDrag = currentSelected.includes(track.id) ? currentSelected : [track.id];
-      if (!currentSelected.includes(track.id)) {
-        updateSelectedTrackIds([track.id]);
-      }
-    }
-
-    const json = JSON.stringify(idsToDrag);
-    e.dataTransfer.setData('application/classiplayer-tracks', json);
-    e.dataTransfer.setData('text/plain', json);
-    e.dataTransfer.effectAllowed = 'all';
-
-    (window as any).__activeDraggedTrackIds = idsToDrag;
-
-    // Create a floating badge for drag visual feedback
-    try {
-      const badge = document.createElement('div');
-      badge.style.position = 'fixed';
-      badge.style.left = '-9999px';
-      badge.style.top = '-9999px';
-      badge.style.padding = '4px 10px';
-      badge.style.background = '#2563eb';
-      badge.style.color = '#ffffff';
-      badge.style.borderRadius = '6px';
-      badge.style.fontSize = '12px';
-      badge.style.fontWeight = '600';
-      badge.style.boxShadow = '0 4px 12px rgba(0,0,0,0.35)';
-      badge.style.pointerEvents = 'none';
-      badge.style.zIndex = '99999';
-      badge.textContent = idsToDrag.length > 1 ? `${idsToDrag.length} Songs` : (track.title || '1 Song');
-      document.body.appendChild(badge);
-      e.dataTransfer.setDragImage(badge, 20, 15);
-      setTimeout(() => {
-        if (badge.parentNode) badge.parentNode.removeChild(badge);
-      }, 0);
-    } catch {}
-  }, [updateSelectedTrackIds, visibleColumns, checkedTrackIds]);
-
-  const handleDragEnd = useCallback(() => {
-    resetDragAndBoxSelection();
-    (window as any).__activeDraggedTrackIds = null;
-  }, []);
+  const startCustomTrackDrag = useCallback((trackIds: string[], sampleTrack: Track | null, initialX: number, initialY: number) => {
+    const label = trackIds.length > 1 ? `${trackIds.length} Songs` : (sampleTrack?.title || '1 Song');
+    beginTrackDragIntent({
+      trackIds,
+      label,
+      startX: initialX,
+      startY: initialY,
+      onDragStart: resetDragAndBoxSelection,
+    });
+  }, [resetDragAndBoxSelection]);
 
   if (tracks.length === 0) {
     if (searchQuery && searchQuery.trim().length > 0) {
@@ -1799,8 +1776,9 @@ const ListViewComponent: React.FC<ListViewProps> = ({
                   onAddSelectedToPlaylist={handleAddSelectedToPlaylist}
                   onTrackContextMenu={handleTrackContextMenuRow}
                   handleRowClick={handleRowClick}
-                  handleDragStart={handleDragStart}
-                  handleDragEnd={handleDragEnd}
+                  onStartCustomDrag={startCustomTrackDrag}
+                  selectedTrackIds={selectedTrackIds}
+                  checkedTrackIds={checkedTrackIds}
                   setContextMenuTrackId={setContextMenuTrackId}
                   updateSelectedTrackIds={updateSelectedTrackIds}
                   isDeviceScope={storageScope === 'device'}

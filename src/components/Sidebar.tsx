@@ -8,6 +8,7 @@ import { Playlist, Track } from '../types';
 import { platformInfo } from '../utils/platform';
 import { isTauri, pickTauriFiles, pickTauriDirectory, scanTauriDirectory, readTauriMusicMetadata, resolveNativeCoverUrlSync, Mp3Device } from '../utils/tauriWindow';
 import { getArtwork, getCachedArtwork, getMediaFile, setCachedArtwork } from '../services/mediaStorage';
+import { beginPlaylistDragIntent } from '../utils/customDrag';
 
 interface SidebarProps {
   playlists: Playlist[];
@@ -141,6 +142,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       document.body.style.userSelect = '';
       document.removeEventListener('mousemove', handleResize);
       document.removeEventListener('mouseup', stopResize);
+      window.removeEventListener('blur', stopResize);
     }
   };
 
@@ -153,12 +155,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     document.body.style.userSelect = 'none';
     document.addEventListener('mousemove', handleResize);
     document.addEventListener('mouseup', stopResize);
+    window.addEventListener('blur', stopResize);
   };
 
   React.useEffect(() => {
     return () => {
       document.removeEventListener('mousemove', handleResize);
       document.removeEventListener('mouseup', stopResize);
+      window.removeEventListener('blur', stopResize);
     };
   }, []);
 
@@ -244,112 +248,72 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  // --- Sidebar Drag & Drop Handlers ---
-  const handlePlaylistDragStart = (e: React.DragEvent, pl: Playlist) => {
-    e.dataTransfer.setData('application/classiplayer-playlist-id', pl.id);
-    e.dataTransfer.setData('application/classiplayer-tracks', JSON.stringify(pl.trackIds));
-    e.dataTransfer.effectAllowed = 'all';
-    setDraggingPlaylistId(pl.id);
-  };
+  // --- Sidebar Pointer-Based Playlist Drag & Reorder (No HTML5 Dragging) ---
+  const handlePlaylistMouseDown = (e: React.MouseEvent, pl: Playlist) => {
+    if (e.button !== 0 || editingPlaylistId === pl.id) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, input, select, textarea, a, .no-drag')) return;
 
-  const handlePlaylistDragEnd = () => {
-    setDraggingPlaylistId(null);
-    setDragOverPlaylistId(null);
-    setDropPosition(null);
-  };
-
-  const handlePlaylistDragOver = (e: React.DragEvent, pl: Playlist) => {
-    e.preventDefault();
-    e.stopPropagation();
-
-    if (draggingPlaylistId) {
-      if (draggingPlaylistId === pl.id) return;
-      e.dataTransfer.dropEffect = 'move';
-      const rect = e.currentTarget.getBoundingClientRect();
-      const relY = e.clientY - rect.top;
-      const height = rect.height;
-
-      // If hovering over a folder, middle 50% drops into folder
-      if (pl.isFolder && relY > height * 0.25 && relY < height * 0.75) {
-        setDropPosition('into');
-      } else if (relY < height / 2) {
-        setDropPosition('before');
-      } else {
-        setDropPosition('after');
-      }
-      setDragOverPlaylistId(pl.id);
-    } else {
-      // Track drag: allow drop onto any non-smart playlist or folder; still call preventDefault for smart playlists
-      // so the browser shows the correct cursor, but we won't accept the drop in handlePlaylistDrop.
-      e.dataTransfer.dropEffect = pl.isSmart ? 'none' : 'copy';
-      if (!pl.isSmart) {
-        setDropPosition('into');
-        setDragOverPlaylistId(pl.id);
-      }
-    }
-  };
-
-  const handlePlaylistDragLeave = (e: React.DragEvent, pl: Playlist) => {
-    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-    if (dragOverPlaylistId === pl.id) {
-      setDragOverPlaylistId(null);
-      setDropPosition(null);
-    }
-  };
-
-  const handlePlaylistDrop = (e: React.DragEvent, targetPl: Playlist) => {
-    e.preventDefault();
-    e.stopPropagation();
-
-    // Parse dropped tracks. Use in-memory store first (Tauri WebView clears dataTransfer on drop),
-    // then fall back to dataTransfer for standard browser environments.
-    let droppedTrackIds: string[] | null = null;
-    if (Array.isArray((window as any).__activeDraggedTrackIds) && (window as any).__activeDraggedTrackIds.length > 0) {
-      droppedTrackIds = (window as any).__activeDraggedTrackIds;
-    }
-    if (!droppedTrackIds) {
-      const rawTrackData = e.dataTransfer.getData('application/classiplayer-tracks') || e.dataTransfer.getData('text/plain');
-      if (rawTrackData) {
-        try {
-          const parsed = JSON.parse(rawTrackData);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            droppedTrackIds = parsed;
+    beginPlaylistDragIntent({
+      playlistId: pl.id,
+      label: pl.name || 'Playlist',
+      startX: e.clientX,
+      startY: e.clientY,
+      onDragStart: () => {
+        setDraggingPlaylistId(pl.id);
+      },
+      onHoverTarget: (hover) => {
+        if (hover.type === 'device' && hover.id) {
+          setDragOverPlaylistId(`device-${hover.id}`);
+          setDropPosition('into');
+        } else if (hover.type === 'playlist' && hover.id) {
+          setDragOverPlaylistId(hover.id);
+          setDropPosition(hover.position);
+        } else {
+          setDragOverPlaylistId(null);
+          setDropPosition(null);
+        }
+      },
+      onDropDevice: (deviceId) => {
+        const dev = devices?.find(d => d.id === deviceId);
+        if (!dev) return;
+        if (pl.isFolder) {
+          const folderTrackIds = new Set<string>();
+          const collectTrackIds = (fId: string) => {
+            playlists.filter(p => p.parentId === fId).forEach(child => {
+              if (child.isFolder) {
+                collectTrackIds(child.id);
+              } else {
+                child.trackIds?.forEach(id => folderTrackIds.add(id));
+              }
+            });
+          };
+          collectTrackIds(pl.id);
+          pl.trackIds?.forEach(id => folderTrackIds.add(id));
+          if (folderTrackIds.size > 0) {
+            onDropTracksToDevice?.(Array.from(folderTrackIds), dev);
           }
-        } catch {}
-      }
-    }
+        } else if (pl.trackIds && pl.trackIds.length > 0) {
+          onDropTracksToDevice?.(pl.trackIds, dev);
+        }
+      },
+      onDropPlaylist: (targetPlaylistId, targetPos) => {
+        if (pl.id === targetPlaylistId) return;
+        const targetPl = playlists.find(p => p.id === targetPlaylistId);
+        if (!targetPl) return;
 
-    // A playlist drag is only active when draggingPlaylistId state is set (set in handlePlaylistDragStart).
-    // Never read playlist-id from dataTransfer during drop — it may be stale or empty in Tauri's WebView.
-    const sourcePlaylistId = draggingPlaylistId;
-    const targetPos = dropPosition;
+        const list = [...playlists];
+        const fromIdx = list.findIndex(p => p.id === pl.id);
+        if (fromIdx === -1) return;
 
-    setDraggingPlaylistId(null);
-    setDragOverPlaylistId(null);
-    setDropPosition(null);
-
-    // 1. If dropping tracks onto a playlist or folder (track drag takes absolute priority)
-    if (droppedTrackIds && droppedTrackIds.length > 0 && !sourcePlaylistId) {
-      if (!targetPl.isSmart) {
-        onDropTracksToPlaylist(droppedTrackIds, targetPl.id);
-      }
-      (window as any).__activeDraggedTrackIds = null;
-      return;
-    }
-
-    // 2. Moving / nesting / reordering playlists
-    if (sourcePlaylistId && sourcePlaylistId !== targetPl.id) {
-      const list = [...playlists];
-      const fromIdx = list.findIndex(p => p.id === sourcePlaylistId);
-      if (fromIdx !== -1) {
         const moved = { ...list[fromIdx] };
 
-        // Prevent dragging a folder into its own descendant!
+        // Prevent dragging a folder into its own descendant
         if (moved.isFolder) {
           let curr: Playlist | undefined = targetPl;
           let isDescendant = false;
           while (curr && curr.parentId) {
-            if (curr.parentId === sourcePlaylistId) {
+            if (curr.parentId === pl.id) {
               isDescendant = true;
               break;
             }
@@ -377,134 +341,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }
 
         onReorderPlaylists?.(list);
-      }
-      return;
-    }
-
-    // 3. Fallback: dropping tracks into playlist if sourcePlaylistId was not used
-    if (!targetPl.isSmart) {
-      if (droppedTrackIds && droppedTrackIds.length > 0) {
-        onDropTracksToPlaylist(droppedTrackIds, targetPl.id);
-        (window as any).__activeDraggedTrackIds = null;
-        return;
-      }
-
-      // External files drop directly to playlist
-      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        onStartImporting?.(`Reading ${e.dataTransfer.files.length} audio file(s) into playlist...`);
-        onImportFiles(e.dataTransfer.files, targetPl.id);
-      }
-    }
-  };
-
-  const handleDeviceDragOver = (e: React.DragEvent, dev: Mp3Device) => {
-    e.preventDefault();
-    e.stopPropagation();
-    e.dataTransfer.dropEffect = 'copy';
-    setDropPosition('into');
-    setDragOverPlaylistId(`device-${dev.id}`);
-  };
-
-  const handleDeviceDragLeave = (e: React.DragEvent, dev: Mp3Device) => {
-    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-    if (dragOverPlaylistId === `device-${dev.id}`) {
-      setDragOverPlaylistId(null);
-      setDropPosition(null);
-    }
-  };
-
-  const handleDeviceDrop = (e: React.DragEvent, dev: Mp3Device) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDragOverPlaylistId(null);
-    setDropPosition(null);
-
-    // 1. Dropping a whole playlist or playlist folder onto a device (only via playlist drag state)
-    const playlistId = draggingPlaylistId;
-    if (playlistId) {
-      const pl = playlists.find(p => p.id === playlistId);
-      if (pl) {
-        if (pl.isFolder) {
-          const folderTrackIds = new Set<string>();
-          const collectTrackIds = (fId: string) => {
-            playlists.filter(p => p.parentId === fId).forEach(child => {
-              if (child.isFolder) {
-                collectTrackIds(child.id);
-              } else {
-                child.trackIds?.forEach(id => folderTrackIds.add(id));
-              }
-            });
-          };
-          collectTrackIds(pl.id);
-          pl.trackIds?.forEach(id => folderTrackIds.add(id));
-          if (folderTrackIds.size > 0) {
-            onDropTracksToDevice?.(Array.from(folderTrackIds), dev);
-            return;
-          }
-        } else if (pl.trackIds && pl.trackIds.length > 0) {
-          onDropTracksToDevice?.(pl.trackIds, dev);
-          return;
-        }
-      }
-    }
-
-    // 2. Dropping individual tracks onto a device — check in-memory store first (Tauri clears dataTransfer on drop)
-    let trackIds: string[] | null = null;
-    if (Array.isArray((window as any).__activeDraggedTrackIds) && (window as any).__activeDraggedTrackIds.length > 0) {
-      trackIds = (window as any).__activeDraggedTrackIds;
-    }
-    if (!trackIds) {
-      const rawTrackData = e.dataTransfer.getData('application/classiplayer-tracks') || e.dataTransfer.getData('text/plain');
-      if (rawTrackData) {
-        try {
-          const parsed = JSON.parse(rawTrackData);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            trackIds = parsed;
-          }
-        } catch {}
-      }
-    }
-
-    if (trackIds && trackIds.length > 0) {
-      onDropTracksToDevice?.(trackIds, dev);
-      (window as any).__activeDraggedTrackIds = null;
-      return;
-    }
-
-    // 3. External files
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onImportFiles(e.dataTransfer.files);
-    }
-  };
-
-  const handleLibraryDragOver = (e: React.DragEvent, item: Playlist) => {
-    if (item.systemType === 'all') {
-      e.preventDefault();
-      e.stopPropagation();
-      e.dataTransfer.dropEffect = 'copy';
-      setDropPosition('into');
-      setDragOverPlaylistId(item.id);
-    }
-  };
-
-  const handleLibraryDragLeave = (e: React.DragEvent, item: Playlist) => {
-    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-    if (dragOverPlaylistId === item.id) {
-      setDragOverPlaylistId(null);
-      setDropPosition(null);
-    }
-  };
-
-  const handleLibraryDrop = (e: React.DragEvent, item: Playlist) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDragOverPlaylistId(null);
-    setDropPosition(null);
-
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onStartImporting?.('Reading dropped files into library...');
-      onImportFiles(e.dataTransfer.files);
-    }
+      },
+      onEnd: () => {
+        setDraggingPlaylistId(null);
+        setDragOverPlaylistId(null);
+        setDropPosition(null);
+      },
+    });
   };
 
 
@@ -631,7 +474,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside 
-      onDragOver={(e) => e.preventDefault()}
       onContextMenu={handleSidebarAreaContextMenu}
       className={`w-full border-r flex flex-col h-full select-none text-xs overflow-hidden transition-colors duration-200 sidebar-bg-area ${
       isLight
@@ -640,7 +482,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }`}>
       {/* Top Sidebar Scroll Area */}
       <div 
-        onDragOver={(e) => e.preventDefault()}
         onContextMenu={handleSidebarAreaContextMenu}
         className="flex-1 overflow-y-auto py-3 px-2 custom-scrollbar min-h-0 sidebar-bg-area"
       >
@@ -661,9 +502,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   key={item.id}
                   onClick={() => onSelectPlaylist(item.id)}
                   onContextMenu={(e) => handleLibraryContextMenu(e, item)}
-                  onDragOver={(e) => handleLibraryDragOver(e, item)}
-                  onDragLeave={(e) => handleLibraryDragLeave(e, item)}
-                  onDrop={(e) => handleLibraryDrop(e, item)}
                   className={`w-full flex items-center justify-between px-3 py-1.5 rounded-md text-[13px] text-left transition-all ${
                     isTargeting
                       ? 'bg-blue-600 text-white ring-2 ring-blue-400 scale-[1.02]'
@@ -673,11 +511,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }`}
                   id={`sidebar-lib-${item.id}`}
                 >
-                  <div className="flex items-center gap-2 truncate">
+                  <div className="flex items-center gap-2 truncate pointer-events-none">
                     <span>{getSystemIcon(item.systemType)}</span>
                     <span className="truncate">{item.name}</span>
                   </div>
-                  <span className={`text-[10px] ${isTargeting || isSelected ? 'text-white' : isLight ? 'text-gray-600' : 'text-gray-500'}`}>
+                  <span className={`text-[10px] pointer-events-none ${isTargeting || isSelected ? 'text-white' : isLight ? 'text-gray-600' : 'text-gray-500'}`}>
                     {trackCounts[item.id] || 0}
                   </span>
                 </button>
@@ -701,9 +539,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 return (
                   <div
                     key={dev.id}
-                    onDragOver={(e) => handleDeviceDragOver(e, dev)}
-                    onDragLeave={(e) => handleDeviceDragLeave(e, dev)}
-                    onDrop={(e) => handleDeviceDrop(e, dev)}
+                    data-device-id={dev.id}
+                    draggable={false}
+                    onDragStart={(e) => e.preventDefault()}
                     onClick={() => onSelectDevice?.(dev)}
                     className={`w-full flex items-center justify-between px-3 py-1.5 rounded-md text-[13px] text-left transition-all cursor-pointer group ${
                       isTargeting
@@ -714,7 +552,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }`}
                     id={`sidebar-dev-${dev.id}`}
                   >
-                    <div className="flex items-center gap-2 truncate">
+                    <div className="flex items-center gap-2 truncate pointer-events-none">
                       {dev.category === 'ipod' ? (
                         <Disc className="w-3.5 h-3.5 text-purple-400 flex-shrink-0" />
                       ) : dev.category === 'iphone' ? (
@@ -735,7 +573,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         onEjectDevice?.(dev.mountPoint);
                       }}
                       title="Safely eject device"
-                      className={`p-1 rounded opacity-50 group-hover:opacity-100 hover:bg-black/20 text-xs leading-none transition-opacity ${
+                      className={`p-1 rounded opacity-50 group-hover:opacity-100 hover:bg-black/20 text-xs leading-none transition-opacity pointer-events-auto ${
                         isSelected ? 'text-white' : ''
                       }`}
                     >
@@ -810,13 +648,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 return (
                   <div key={pl.id} className="flex flex-col">
                     <div
-                      draggable={!isEditing}
-                      onDragStart={(e) => handlePlaylistDragStart(e, pl)}
-                      onDragEnd={handlePlaylistDragEnd}
+                      data-playlist-id={pl.id}
+                      data-smart-playlist={isSmart ? 'true' : 'false'}
+                      data-is-folder={isFolder ? 'true' : 'false'}
+                      draggable={false}
+                      onDragStart={(e) => e.preventDefault()}
+                      onMouseDown={(e) => handlePlaylistMouseDown(e, pl)}
                       onContextMenu={(e) => handlePlaylistContextMenu(e, pl)}
-                      onDragOver={(e) => handlePlaylistDragOver(e, pl)}
-                      onDragLeave={(e) => handlePlaylistDragLeave(e, pl)}
-                      onDrop={(e) => handlePlaylistDrop(e, pl)}
                       style={{ paddingLeft: `${12 + depth * 14}px` }}
                       className={`group relative flex items-center justify-between pr-3 py-1.5 rounded-md text-[13px] cursor-pointer transition-all ${
                         isDraggingThis
@@ -846,7 +684,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </div>
                       )}
 
-                      <div className="flex items-center gap-1.5 truncate pr-2 flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 truncate pr-2 flex-1 min-w-0 pointer-events-none">
                         {isFolder && (
                           <button
                             type="button"
@@ -854,7 +692,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               e.stopPropagation();
                               onToggleFolderCollapse?.(pl.id);
                             }}
-                            className={`p-0.5 -ml-1 rounded hover:bg-black/10 dark:hover:bg-white/10 shrink-0 transition-transform ${
+                            className={`p-0.5 -ml-1 rounded hover:bg-black/10 dark:hover:bg-white/10 shrink-0 transition-transform pointer-events-auto ${
                               isSelected ? 'text-white' : isLight ? 'text-gray-500 hover:text-gray-800' : 'text-gray-400 hover:text-white'
                             }`}
                             title={isCollapsed ? 'Expand Folder' : 'Collapse Folder'}
@@ -913,7 +751,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                       {!isEditing && (
                         <div className="flex items-center gap-1 shrink-0">
-                          <span className={`text-[10px] ${isSelected ? 'text-white' : isLight ? 'text-gray-600' : 'text-gray-500'}`}>
+                          <span className={`text-[10px] pointer-events-none ${isSelected ? 'text-white' : isLight ? 'text-gray-600' : 'text-gray-500'}`}>
                             {count}
                           </span>
                           {isSmart && onEditSmartPlaylist && (
@@ -922,7 +760,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 e.stopPropagation();
                                 onEditSmartPlaylist(pl);
                               }}
-                              className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-purple-400 text-gray-400 transition-opacity"
+                              className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-purple-400 text-gray-400 transition-opacity pointer-events-auto"
                               title="Edit Smart Playlist Rules"
                             >
                               <Sliders className="w-3 h-3" />
@@ -934,7 +772,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 e.stopPropagation();
                                 onCreatePlaylistInFolder(pl.id);
                               }}
-                              className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-blue-400 text-gray-400 transition-opacity"
+                              className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-blue-400 text-gray-400 transition-opacity pointer-events-auto"
                               title="New Playlist in Folder"
                             >
                               <Plus className="w-3 h-3" />
@@ -945,7 +783,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               e.stopPropagation();
                               onDeletePlaylist(pl.id);
                             }}
-                            className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-red-500 text-gray-400 transition-opacity"
+                            className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-red-500 text-gray-400 transition-opacity pointer-events-auto"
                             title={isFolder ? 'Delete Folder' : 'Delete Playlist'}
                           >
                             <Trash2 className="w-3 h-3" />
@@ -1065,6 +903,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <img
                       src={displayCoverUrl}
                       alt={displayTrack.title}
+                      draggable={false}
+                      onDragStart={(e) => e.preventDefault()}
                       className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                       decoding="async"
                     />
@@ -1319,6 +1159,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <img
                 src={displayCoverUrl}
                 alt={displayTrack.title}
+                draggable={false}
+                onDragStart={(e) => e.preventDefault()}
                 className="w-full h-full object-cover"
               />
               <div className="absolute inset-0 bg-gradient-to-tr from-white/10 via-transparent to-black/30 pointer-events-none" />

@@ -98,6 +98,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             <img
               src={currentTrack.coverUrl}
               alt=""
+              draggable={false}
               onClick={() => setShowCoverPreview(!showCoverPreview)}
               className={`w-5 h-5 rounded object-cover border shadow-sm cursor-pointer hover:opacity-90 ${isLight ? 'border-gray-400' : 'border-white/20'
                 }`}
@@ -109,6 +110,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                 <img
                   src={currentTrack.coverUrl}
                   alt=""
+                  draggable={false}
                   className="w-44 h-44 rounded object-cover border border-black/10"
                 />
                 <div className={`mt-2 font-mono text-[10px] text-center ${isLight ? 'text-gray-900' : 'text-white'}`}>
