@@ -14,7 +14,7 @@ import { normalizeSearchText } from './utils/textUtils';
 import { exportPlaylistToDesktopCsv } from './utils/csvExport';
 import { isInternalDragActive, resetDragCursor, CUSTOM_DROP_PLAYLIST_EVENT, CUSTOM_DROP_DEVICE_EVENT } from './utils/customDrag';
 import { ContextMenu, ContextMenuState } from './components/ContextMenu';
-import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, listConnectedDevices, ejectDevice, syncTracksToDevice, cancelDeviceSync, SyncProgressEvent } from './utils/tauriWindow';
+import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, listConnectedDevices, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, SyncProgressEvent } from './utils/tauriWindow';
 import { platformInfo } from './utils/platform';
 import { hydrateTrackMedia, saveTracksMetadata, getTracksMetadata, deleteMediaFile, clearAllMediaStorage, getCachedArtwork, setCachedArtwork, clearCachedArtwork, dataURLtoBlob, saveMediaFile, savePlaybackMetadata, getAllPlaybackMetadata, deletePlaybackMetadata, trimArtworkBlobs, internTrackStrings, extractPlaybackMetadataFromTracks } from './services/mediaStorage';
 import { Upload, Music, Disc, X } from 'lucide-react';
@@ -473,11 +473,51 @@ export default function App() {
     setDeviceSyncProgress(prev => prev ? { ...prev, isComplete: true, title: 'Sync stopped' } : null);
   };
 
-  const handleDropTracksToDevice = async (trackIds: string[], dev: Mp3Device) => {
+  const handleDropTracksToDevice = async (trackIds: string[], dev: Mp3Device, skipDuplicateCheck = false) => {
     // Keep user on the library view without switching the main view to the device
     activeSyncDeviceRef.current = dev;
     const droppedTracks = tracks.filter(t => trackIds.includes(t.id) && (Boolean(t.filePath) || Boolean(audioEngine.extractFsPathFromUrl(t.audioUrl))));
     if (droppedTracks.length === 0) return;
+
+    if (!skipDuplicateCheck && isTauri()) {
+      try {
+        const existingItems = await listDeviceContents(dev.mountPoint);
+        if (existingItems.length > 0) {
+          const existingIdentities = new Set<string>();
+          const existingFileNames = new Set<string>();
+          for (const item of existingItems) {
+            const artist = (item.artist || '').trim().toLowerCase();
+            const title = (item.title || '').trim().toLowerCase();
+            if (artist || title) existingIdentities.add(`${artist}|${title}`);
+            const fname = (item.relativePath || item.fullPath || '').split(/[/\\]/).pop()?.toLowerCase();
+            if (fname) existingFileNames.add(fname);
+          }
+
+          const duplicates = droppedTracks.filter(t => {
+            const artist = (t.artist || '').trim().toLowerCase();
+            const title = (t.title || '').trim().toLowerCase();
+            const idKey = `${artist}|${title}`;
+            const fname = (t.filePath || '').split(/[/\\]/).pop()?.toLowerCase();
+            return ((artist || title) && existingIdentities.has(idKey)) || (Boolean(fname) && existingFileNames.has(fname!));
+          });
+
+          if (duplicates.length > 0) {
+            activeSyncDeviceRef.current = null;
+            setDuplicateAddRequest({
+              targetName: dev.name,
+              duplicateCount: duplicates.length,
+              duplicateTitle: duplicates[0]?.title,
+              onConfirm: () => {
+                void handleDropTracksToDevice(trackIds, dev, true);
+              },
+            });
+            return;
+          }
+        }
+      } catch (e) {
+        console.warn('Could not pre-check device contents for duplicates:', e);
+      }
+    }
 
     setDeviceSyncProgress({
       active: true,
@@ -2267,6 +2307,19 @@ function hashString(str: string): string {
   }, [currentTrack]);
 
   const handleDeleteTrack = useCallback((trackId: string) => {
+    const activePl = playlists.find(p => p.id === selectedPlaylistId);
+    if (activePl?.isSmart) return;
+    const isRegularPlaylist = Boolean(
+      activePl && (!activePl.systemType || activePl.systemType === 'user') && !activePl.isFolder
+    );
+    if (isRegularPlaylist && activePl) {
+      setPlaylists(prev =>
+        prev.map(p => (p.id === activePl.id ? { ...p, trackIds: p.trackIds.filter(id => id !== trackId) } : p))
+      );
+      setSelectedTrackIds(prev => prev.filter(id => id !== trackId));
+      return;
+    }
+
     const target = tracks.find(t => t.id === trackId);
     if (target) {
       setDeleteRequest({ ids: [trackId], tracks: [target] });
@@ -2274,10 +2327,23 @@ function hashString(str: string): string {
       // If track is already gone from tracks state, ensure any pending delete modal is closed
       setDeleteRequest(null);
     }
-  }, [tracks]);
+  }, [tracks, playlists, selectedPlaylistId]);
 
   const handleDeleteTracks = useCallback((trackIds: string[]) => {
     const idSet = new Set(trackIds);
+    const activePl = playlists.find(p => p.id === selectedPlaylistId);
+    if (activePl?.isSmart) return;
+    const isRegularPlaylist = Boolean(
+      activePl && (!activePl.systemType || activePl.systemType === 'user') && !activePl.isFolder
+    );
+    if (isRegularPlaylist && activePl) {
+      setPlaylists(prev =>
+        prev.map(p => (p.id === activePl.id ? { ...p, trackIds: p.trackIds.filter(id => !idSet.has(id)) } : p))
+      );
+      setSelectedTrackIds(prev => prev.filter(id => !idSet.has(id)));
+      return;
+    }
+
     const targets = tracks.filter(t => idSet.has(t.id));
     if (targets.length) {
       setDeleteRequest({ ids: trackIds, tracks: targets });
@@ -2285,7 +2351,7 @@ function hashString(str: string): string {
       // If tracks are already gone from tracks state, ensure any pending delete modal is closed
       setDeleteRequest(null);
     }
-  }, [tracks]);
+  }, [tracks, playlists, selectedPlaylistId]);
 
   const finishDeleteRequest = useCallback(async (mode: 'library' | 'file' | 'cancel') => {
     if (!deleteRequest) return;
@@ -2500,6 +2566,22 @@ function hashString(str: string): string {
     }
   };
 
+  const [duplicateAddRequest, setDuplicateAddRequest] = useState<{
+    targetName: string;
+    duplicateCount: number;
+    duplicateTitle?: string;
+    onConfirm: () => void;
+  } | null>(null);
+
+  const confirmDuplicateAdd = (confirm: boolean) => {
+    if (!duplicateAddRequest) return;
+    const req = duplicateAddRequest;
+    setDuplicateAddRequest(null);
+    if (confirm) {
+      req.onConfirm();
+    }
+  };
+
   // Add Tracks to Playlist
   const handleAddTrackToPlaylist = (trackId: string, playlistId: string) => {
     setPlaylists(prev => prev.map(p => {
@@ -2556,6 +2638,8 @@ function hashString(str: string): string {
     setPlaylists(reordered);
   }, []);
 
+  const handleDropTracksToPlaylistRef = useRef(handleDropTracksToPlaylist);
+  handleDropTracksToPlaylistRef.current = handleDropTracksToPlaylist;
   const handleDropTracksToDeviceRef = useRef(handleDropTracksToDevice);
   handleDropTracksToDeviceRef.current = handleDropTracksToDevice;
   const connectedDevicesRef = useRef(connectedDevices);
@@ -2565,7 +2649,7 @@ function hashString(str: string): string {
     const handleCustomDropPlaylist = (e: Event) => {
       const customEvent = e as CustomEvent<{ trackIds: string[]; playlistId: string }>;
       if (customEvent.detail) {
-        handleDropTracksToPlaylist(customEvent.detail.trackIds, customEvent.detail.playlistId);
+        handleDropTracksToPlaylistRef.current(customEvent.detail.trackIds, customEvent.detail.playlistId);
       }
     };
 
@@ -2674,18 +2758,10 @@ function hashString(str: string): string {
   // Import Audio Files (Fast Concurrent Batching)
   const handleImportFiles = async (
     inputFiles: FileList | File[] | string[] | null | undefined,
-    targetPlaylistId?: string
+    targetPlaylistId?: string,
+    skipDuplicateCheck = false
   ) => {
     if (!inputFiles) return;
-
-    // Immediately trigger importing UI so screen doesn't freeze
-    flushSync(() => {
-      setIsImportingFiles(true);
-      setImportProgress(prev => prev || { current: 0, total: 0, statusText: 'Preparing audio files for import...' });
-    });
-
-    // Yield to allow browser to render loading modal on screen immediately
-    await new Promise(r => setTimeout(r, 20));
 
     let pathsArray: string[] = [];
     let fileArray: File[] = [];
@@ -2711,6 +2787,60 @@ function hashString(str: string): string {
       setImportProgress(null);
       return;
     }
+
+    if (!skipDuplicateCheck && tracks.length > 0) {
+      const existingPaths = new Set<string>();
+      const existingByPath = new Map<string, Track>();
+      for (const t of tracks) {
+        if (t.filePath) {
+          const norm = t.filePath.replace(/\\/g, '/').toLowerCase();
+          existingPaths.add(norm);
+          existingByPath.set(norm, t);
+        }
+      }
+
+      const duplicateTracks: Track[] = [];
+      if (pathsArray.length > 0) {
+        for (const p of pathsArray) {
+          const norm = p.replace(/\\/g, '/').toLowerCase();
+          const match = existingByPath.get(norm);
+          if (match) duplicateTracks.push(match);
+        }
+      } else if (fileArray.length > 0) {
+        for (const f of fileArray) {
+          const fPath = (f as any).path as string | undefined;
+          if (fPath) {
+            const norm = fPath.replace(/\\/g, '/').toLowerCase();
+            const match = existingByPath.get(norm);
+            if (match) duplicateTracks.push(match);
+          }
+        }
+      }
+
+      if (duplicateTracks.length > 0) {
+        setIsImportingFiles(false);
+        setImportProgress(null);
+        const snapshotInput = pathsArray.length > 0 ? [...pathsArray] : [...fileArray];
+        setDuplicateAddRequest({
+          targetName: 'Library',
+          duplicateCount: duplicateTracks.length,
+          duplicateTitle: duplicateTracks[0]?.title,
+          onConfirm: () => {
+            void handleImportFiles(snapshotInput, targetPlaylistId, true);
+          },
+        });
+        return;
+      }
+    }
+
+    // Immediately trigger importing UI so screen doesn't freeze
+    flushSync(() => {
+      setIsImportingFiles(true);
+      setImportProgress(prev => prev || { current: 0, total: 0, statusText: 'Preparing audio files for import...' });
+    });
+
+    // Yield to allow browser to render loading modal on screen immediately
+    await new Promise(r => setTimeout(r, 20));
 
     setImportProgress({
       current: 0,
@@ -3667,6 +3797,7 @@ function hashString(str: string): string {
         tracks={displayTracks}
         theme={theme}
         isDeviceContext={!!selectedDevice}
+        isSmartPlaylist={!selectedDevice && Boolean(playlists.find(p => p.id === selectedPlaylistId)?.isSmart)}
         isAlbumView={viewMode === 'grid'}
         albumSortField={albumSortField}
         onAlbumSortChange={handleAlbumSortChange}
@@ -3875,6 +4006,46 @@ function hashString(str: string): string {
               <button onClick={() => finishDeleteRequest('library')} className="px-3 py-2 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white">Remove from Library Only</button>
               <button onClick={() => finishDeleteRequest('file')} className="px-3 py-2 rounded-md text-xs font-medium bg-red-600 hover:bg-red-500 text-white">Delete Library Entry and File</button>
               <button onClick={() => finishDeleteRequest('cancel')} className={`px-3 py-2 rounded-md text-xs font-medium border ${theme === 'light' ? 'border-gray-300 hover:bg-gray-100' : 'border-[#444] hover:bg-[#2a2a2a]'}`}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {duplicateAddRequest && (
+        <div className="fixed inset-0 z-[100] bg-black/60 flex items-center justify-center p-4" onClick={() => confirmDuplicateAdd(false)}>
+          <div className={`w-full max-w-md rounded-xl border shadow-2xl p-5 ${theme === 'light' ? 'bg-white border-gray-300 text-gray-900' : 'bg-[#1c1c1c] border-[#3a3a3a] text-gray-100'}`} onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-2.5 pb-2 border-b border-black/10 dark:border-white/10">
+              <div className="flex items-center gap-2">
+                {isMac && (
+                  <button
+                    type="button"
+                    onClick={() => confirmDuplicateAdd(false)}
+                    className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer mr-1 shrink-0 transition-opacity"
+                    title="Cancel"
+                  >
+                    <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                  </button>
+                )}
+                <h3 className="text-sm font-semibold">Duplicate {duplicateAddRequest.duplicateCount === 1 ? 'Song' : 'Songs'}</h3>
+              </div>
+              {!isMac && (
+                <button
+                  type="button"
+                  onClick={() => confirmDuplicateAdd(false)}
+                  className={`p-1 rounded transition-colors ${theme === 'light' ? 'hover:bg-gray-200 text-gray-500' : 'hover:bg-white/10 text-gray-400 hover:text-white'}`}
+                  title="Cancel"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <p className={`text-xs leading-5 mb-4 ${theme === 'light' ? 'text-gray-600' : 'text-gray-400'}`}>
+              {duplicateAddRequest.duplicateCount === 1 && duplicateAddRequest.duplicateTitle
+                ? `"${duplicateAddRequest.duplicateTitle}" is already in "${duplicateAddRequest.targetName}". Do you want to continue adding it?`
+                : `${duplicateAddRequest.duplicateCount} of these songs ${duplicateAddRequest.duplicateCount === 1 ? 'is' : 'are'} already in "${duplicateAddRequest.targetName}". Do you want to continue adding?`}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => confirmDuplicateAdd(false)} className={`px-3 py-2 rounded-md text-xs font-medium border ${theme === 'light' ? 'border-gray-300 hover:bg-gray-100' : 'border-[#444] hover:bg-[#2a2a2a]'}`}>Cancel</button>
+              <button onClick={() => confirmDuplicateAdd(true)} className="px-3 py-2 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white">Continue Adding</button>
             </div>
           </div>
         </div>

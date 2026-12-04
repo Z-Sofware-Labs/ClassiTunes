@@ -34,6 +34,7 @@ interface ContextMenuProps {
   tracks?: Track[];
   theme?: 'dark' | 'light';
   isDeviceContext?: boolean;
+  isSmartPlaylist?: boolean;
   isAlbumView?: boolean;
   albumSortField?: AlbumSortField;
   onAlbumSortChange?: (field: AlbumSortField) => void;
@@ -67,6 +68,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   tracks = [],
   theme = 'dark',
   isDeviceContext = false,
+  isSmartPlaylist = false,
   isAlbumView = false,
   albumSortField = 'album',
   onAlbumSortChange,
@@ -598,24 +600,26 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
       </button>
 
       {/* Delete from Library / Device */}
-      <button
-        onClick={() => {
-          if (onDeleteTracks) {
-            onDeleteTracks(effectiveTrackIds);
-          } else {
-            effectiveTrackIds.forEach(id => onDeleteTrack(id));
-          }
-          onClose();
-        }}
-        className="w-full px-3 py-1.5 flex items-center gap-2.5 text-red-500 hover:bg-red-600 hover:text-white transition-colors"
-      >
-        <Trash2 className="w-3.5 h-3.5" />
-        <span>
-          {isDeviceContext
-            ? `Delete from Device (${effectiveTrackIds.length > 1 ? `${effectiveTrackIds.length} ${isCheckboxEngaged ? 'Checked Songs' : 'Songs'}` : '1 Song'})`
-            : `Delete from Library (${effectiveTrackIds.length > 1 ? `${effectiveTrackIds.length} ${isCheckboxEngaged ? 'Checked Songs' : 'Songs'}` : '1 Song'})`}
-        </span>
-      </button>
+      {!isSmartPlaylist && (
+        <button
+          onClick={() => {
+            if (onDeleteTracks) {
+              onDeleteTracks(effectiveTrackIds);
+            } else {
+              effectiveTrackIds.forEach(id => onDeleteTrack(id));
+            }
+            onClose();
+          }}
+          className="w-full px-3 py-1.5 flex items-center gap-2.5 text-red-500 hover:bg-red-600 hover:text-white transition-colors"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>
+            {isDeviceContext
+              ? `Delete from Device (${effectiveTrackIds.length > 1 ? `${effectiveTrackIds.length} ${isCheckboxEngaged ? 'Checked Songs' : 'Songs'}` : '1 Song'})`
+              : `Delete from Library (${effectiveTrackIds.length > 1 ? `${effectiveTrackIds.length} ${isCheckboxEngaged ? 'Checked Songs' : 'Songs'}` : '1 Song'})`}
+          </span>
+        </button>
+      )}
     </div>
   );
 };
