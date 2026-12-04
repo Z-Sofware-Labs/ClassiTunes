@@ -24,7 +24,7 @@
 
 ## Overview
 
-**ClassiTunes** brings the golden era of classic desktop jukeboxes into the modern era. Combining the beloved, clean aesthetic of classic brushed metal and dark interface styling with high-performance native desktop capabilities, ClassiTunes offers local library indexing, gapless audio playback, a 10-band graphic equalizer, physical metadata tagging, smart playlist automation, and seamless hardware device synchronization (iPods, MP3 players, and Android DAPs).
+**ClassiTunes** brings the golden era of classic desktop jukeboxes into the modern era. Combining the clean aesthetic of classic interface layout and dark interface styling with high-performance native desktop capabilities, ClassiTunes offers local library indexing, gapless audio playback, a 10-band graphic equalizer, physical metadata tagging, smart playlist automation, and seamless hardware device synchronization (iPods, MP3 players, and Android DAPs).
 
 Available as a native desktop application powered by **Tauri v2** (ultra-lightweight Rust backend) with a zero-telemetry, 100% local-first design.
 
