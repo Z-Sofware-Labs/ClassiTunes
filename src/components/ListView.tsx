@@ -302,9 +302,6 @@ const TrackRow = React.memo<TrackRowProps>(({
         } else {
           const currentSelected = selectedTrackIds;
           idsToDrag = currentSelected.includes(track.id) ? currentSelected : [track.id];
-          if (!currentSelected.includes(track.id)) {
-            updateSelectedTrackIds([track.id]);
-          }
         }
 
         if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
