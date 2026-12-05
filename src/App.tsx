@@ -1321,6 +1321,10 @@ export default function App() {
     audioEngine.setNormalizationEnabled(appSettings.audioNormalization);
   }, [appSettings.audioNormalization]);
 
+  useEffect(() => {
+    audioEngine.setAudioGain(Boolean(appSettings.audioGainEnabled), appSettings.audioGainDb ?? 3);
+  }, [appSettings.audioGainEnabled, appSettings.audioGainDb]);
+
   // Keep the computer awake only while music is actively playing (and the option is enabled).
   useEffect(() => {
     void setPlaybackSleepInhibit(Boolean(appSettings.keepAwakeDuringPlayback && isPlaying));
@@ -2788,13 +2792,12 @@ function hashString(str: string): string {
       return;
     }
 
-    if (!skipDuplicateCheck && tracks.length > 0) {
-      const existingPaths = new Set<string>();
+    const currentLibraryTracks = mergedTracksRef.current;
+    if (!skipDuplicateCheck && currentLibraryTracks.length > 0) {
       const existingByPath = new Map<string, Track>();
-      for (const t of tracks) {
+      for (const t of currentLibraryTracks) {
         if (t.filePath) {
           const norm = t.filePath.replace(/\\/g, '/').toLowerCase();
-          existingPaths.add(norm);
           existingByPath.set(norm, t);
         }
       }

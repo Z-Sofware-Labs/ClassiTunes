@@ -468,6 +468,35 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                 </div>
 
                 <div className={`pt-2.5 border-t ${isLight ? 'border-gray-200' : 'border-[#333]'}`}>
+                  <label className="flex items-center gap-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.audioGainEnabled)}
+                      onChange={e => update('audioGainEnabled', e.target.checked)}
+                      className="accent-blue-600"
+                    />
+                    <span className="font-semibold text-xs">Audio Gain</span>
+                  </label>
+                  <p className={`text-[10px] ml-6 mt-0.5 ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+                    Increases playback audio gain when activated.
+                  </p>
+                  <div className={`mt-2 ml-6 flex items-center gap-3 ${!draft.audioGainEnabled ? 'opacity-45 pointer-events-none' : ''}`}>
+                    <span className="w-16 text-[11px] text-gray-500 font-medium">Gain</span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="12"
+                      step="0.5"
+                      disabled={!draft.audioGainEnabled}
+                      value={draft.audioGainDb ?? 3}
+                      onChange={e => update('audioGainDb', Number(e.target.value))}
+                      className="flex-1 accent-blue-600"
+                    />
+                    <span className="w-14 text-right font-mono font-semibold">+{draft.audioGainDb ?? 3} dB</span>
+                  </div>
+                </div>
+
+                <div className={`pt-2.5 border-t ${isLight ? 'border-gray-200' : 'border-[#333]'}`}>
                   <label className="flex items-start gap-3 cursor-pointer">
                     <input
                       type="checkbox"

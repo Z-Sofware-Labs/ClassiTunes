@@ -511,8 +511,28 @@ export class AudioEngine {
     }
   }
 
+  private audioGainEnabled = false;
+  private audioGainDb = 0;
+
+  private getAudioGainMultiplier(): number {
+    if (!this.audioGainEnabled) return 1;
+    const clampedDb = Math.max(0, Math.min(12, this.audioGainDb));
+    return Math.pow(10, clampedDb / 20);
+  }
+
   private applyDeckGain(deck: Deck) {
-    deck.master.gain.value = this.currentVolume * deck.normalizationGain * deck.fadeGain;
+    deck.master.gain.value = this.currentVolume * deck.normalizationGain * deck.fadeGain * this.getAudioGainMultiplier();
+  }
+
+  public setAudioGain(enabled: boolean, gainDb: number) {
+    this.audioGainEnabled = enabled;
+    this.audioGainDb = Math.max(0, Math.min(12, Number.isFinite(gainDb) ? gainDb : 0));
+    this.decks.forEach(deck => deck && this.applyDeckGain(deck));
+    if (this.isTauriEnv()) {
+      import('@tauri-apps/api/core')
+        .then(({ invoke }) => invoke('native_audio_set_gain', { enabled: this.audioGainEnabled, gainDb: this.audioGainDb }))
+        .catch(() => {});
+    }
   }
 
   public setNormalizationEnabled(enabled: boolean) {

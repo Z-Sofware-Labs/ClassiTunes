@@ -473,6 +473,8 @@ pub struct EngineSharedState {
     crossfade: Option<CrossfadeState>,
     eq_chain: EqChain,
     volume: f32,
+    audio_gain_enabled: bool,
+    audio_gain_db: f32,
     playback_speed: f64,
     normalization_enabled: bool,
     paused: bool,
@@ -492,6 +494,8 @@ impl EngineSharedState {
             crossfade: None,
             eq_chain: EqChain::new(output_sample_rate as f32),
             volume: 0.8,
+            audio_gain_enabled: false,
+            audio_gain_db: 0.0,
             playback_speed: 1.0,
             normalization_enabled: false,
             paused: true,
@@ -582,8 +586,13 @@ impl EngineSharedState {
             }
 
             let (eq_l, eq_r) = self.eq_chain.process_stereo(l_mix, r_mix);
-            let final_l = (eq_l * self.volume).clamp(-1.0, 1.0);
-            let final_r = (eq_r * self.volume).clamp(-1.0, 1.0);
+            let gain_mult = if self.audio_gain_enabled {
+                10.0_f32.powf(self.audio_gain_db.clamp(0.0, 12.0) / 20.0)
+            } else {
+                1.0
+            };
+            let final_l = (eq_l * self.volume * gain_mult).clamp(-1.0, 1.0);
+            let final_r = (eq_r * self.volume * gain_mult).clamp(-1.0, 1.0);
             self.last_rendered_sample = (final_l, final_r);
 
             let mono = 0.5 * (final_l + final_r);
@@ -974,6 +983,17 @@ pub fn native_audio_set_volume(volume: f32) -> Result<(), String> {
     if let Some(state_arc) = ENGINE_STATE.get() {
         if let Ok(mut guard) = state_arc.lock() {
             guard.volume = volume.clamp(0.0, 1.0);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn native_audio_set_gain(enabled: bool, gain_db: f32) -> Result<(), String> {
+    if let Some(state_arc) = ENGINE_STATE.get() {
+        if let Ok(mut guard) = state_arc.lock() {
+            guard.audio_gain_enabled = enabled;
+            guard.audio_gain_db = if gain_db.is_finite() { gain_db.clamp(0.0, 12.0) } else { 0.0 };
         }
     }
     Ok(())

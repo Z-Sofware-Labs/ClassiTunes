@@ -117,6 +117,8 @@ export interface AppSettings {
   crossfadeEnabled: boolean;
   crossfadeSeconds: number;
   audioNormalization: boolean;
+  audioGainEnabled: boolean;
+  audioGainDb: number;
   keepAwakeDuringPlayback: boolean;
   defaultTheme: ThemePreference;
   disableTransparency: boolean;
@@ -134,6 +136,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   crossfadeEnabled: false,
   crossfadeSeconds: 5,
   audioNormalization: false,
+  audioGainEnabled: false,
+  audioGainDb: 3,
   keepAwakeDuringPlayback: false,
   defaultTheme: 'system',
   disableTransparency: false,

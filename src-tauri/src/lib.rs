@@ -2997,6 +2997,7 @@ pub fn run() {
             audio_engine::native_audio_stop,
             audio_engine::native_audio_seek,
             audio_engine::native_audio_set_volume,
+            audio_engine::native_audio_set_gain,
             audio_engine::native_audio_set_playback_rate,
             audio_engine::native_audio_set_normalization,
             audio_engine::native_audio_set_eq,
