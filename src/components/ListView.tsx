@@ -651,7 +651,7 @@ const TrackRow = React.memo<TrackRowProps>(({
               className="w-full px-3 py-1.5 hover:bg-red-600 hover:text-white text-red-500 flex items-center gap-2"
             >
               <Trash2 className="w-3 h-3" />
-              <span>{isDeviceScope ? 'Delete from Device' : 'Delete from Library'}</span>
+              <span>{isDeviceScope ? 'Delete from Device' : 'Remove'}</span>
             </button>
           </div>
         )}

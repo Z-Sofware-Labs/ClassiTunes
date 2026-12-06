@@ -520,7 +520,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             }`}
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>New Playlist from ${isCheckboxEngaged ? 'Checked Songs' : 'Selection'}</span>
+            <span>New Playlist from {isCheckboxEngaged ? 'Checked Songs' : 'Selection'}</span>
           </button>
         )}
       </div>
@@ -616,7 +616,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
           <span>
             {isDeviceContext
               ? `Delete from Device (${effectiveTrackIds.length > 1 ? `${effectiveTrackIds.length} ${isCheckboxEngaged ? 'Checked Songs' : 'Songs'}` : '1 Song'})`
-              : `Delete from Library (${effectiveTrackIds.length > 1 ? `${effectiveTrackIds.length} ${isCheckboxEngaged ? 'Checked Songs' : 'Songs'}` : '1 Song'})`}
+              : `Remove (${effectiveTrackIds.length > 1 ? `${effectiveTrackIds.length} ${isCheckboxEngaged ? 'Checked Songs' : 'Songs'}` : '1 Song'})`}
           </span>
         </button>
       )}

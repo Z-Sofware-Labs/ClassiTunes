@@ -308,7 +308,8 @@ impl DeckDecoder {
             seconds.max(0.0)
         };
         let target_time = Time::try_from_secs_f64(clamped).unwrap_or(Time::ZERO);
-        if self
+
+        let mut seek_ok = self
             .format
             .seek(
                 SeekMode::Accurate,
@@ -317,8 +318,39 @@ impl DeckDecoder {
                     track_id: Some(self.track_id),
                 },
             )
-            .is_ok()
-        {
+            .is_ok();
+
+        if !seek_ok {
+            seek_ok = self
+                .format
+                .seek(
+                    SeekMode::Coarse,
+                    SeekTo::Time {
+                        time: target_time,
+                        track_id: Some(self.track_id),
+                    },
+                )
+                .is_ok();
+        }
+
+        if !seek_ok {
+            if let Some(tb) = self.time_base {
+                if let Some(ts) = tb.calc_timestamp(target_time) {
+                    seek_ok = self
+                        .format
+                        .seek(
+                            SeekMode::Coarse,
+                            SeekTo::Timestamp {
+                                ts,
+                                track_id: self.track_id,
+                            },
+                        )
+                        .is_ok();
+                }
+            }
+        }
+
+        if seek_ok {
             self.decoder.reset();
             self.fifo.clear();
             self.prev_src_sample = None;
