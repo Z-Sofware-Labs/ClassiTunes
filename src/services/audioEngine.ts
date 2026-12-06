@@ -90,15 +90,24 @@ export class AudioEngine {
 
   // ── Native Rust Audio Polling & Helpers ─────────────────────────────────────
 
+  private seekGeneration = 0;
+  private ignorePollUntilMs = 0;
+
   private startNativePolling(): void {
     if (this.nativePollTimer !== null) return;
     let inFlight = false;
     this.nativePollTimer = window.setInterval(async () => {
       if (!this.usingNativeBackend || !this.isTauriEnv() || inFlight) return;
+      if (performance.now() < this.ignorePollUntilMs) return;
       inFlight = true;
+      const pollGen = this.seekGeneration;
       try {
         const { invoke } = await import('@tauri-apps/api/core');
         const state = await invoke<NativePlaybackState>('native_audio_get_state');
+        // Discard stale poll results that were in-flight before a seek completed
+        if (pollGen !== this.seekGeneration || performance.now() < this.ignorePollUntilMs) {
+          return;
+        }
         const prevTime = this.nativeState.currentTime;
         this.nativeState = state;
         if (Math.abs(state.currentTime - prevTime) > 0.05 || !state.paused) {
@@ -942,9 +951,13 @@ export class AudioEngine {
 
   public seek(seconds: number): void {
     if (this.usingNativeBackend && this.isTauriEnv()) {
-      this.nativeState.currentTime = Math.max(0, seconds);
+      const clamped = Math.max(0, seconds);
+      this.seekGeneration += 1;
+      this.ignorePollUntilMs = performance.now() + 300;
+      this.nativeState.currentTime = clamped;
+      this.timeUpdateCallbacks.forEach(cb => cb());
       import('@tauri-apps/api/core')
-        .then(({ invoke }) => invoke('native_audio_seek', { seconds: Math.max(0, seconds) }))
+        .then(({ invoke }) => invoke('native_audio_seek', { seconds: clamped }))
         .catch(() => {});
       return;
     }

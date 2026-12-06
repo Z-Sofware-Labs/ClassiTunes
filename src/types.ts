@@ -102,7 +102,7 @@ export type EQPreset =
   | 'Spoken Word'
   | 'Treble Booster';
 
-export type VisualizerMode = 'classic_bars' | 'laser_wave' | 'frequency_ring' | 'cosmic_particles';
+export type VisualizerMode = 'classic_bars' | 'laser_wave' | 'frequency_ring' | 'cosmic_particles' | 'retro_grid';
 
 export type ThemePreference = 'system' | 'dark' | 'light';
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Maximize2, Minimize2, Sparkles, Activity, Radio, Orbit } from 'lucide-react';
+import { X, Maximize2, Minimize2, Sparkles, Activity, Radio, Orbit, Sun } from 'lucide-react';
 import { audioEngine } from '../services/audioEngine';
 import { VisualizerMode } from '../types';
 
@@ -185,7 +185,7 @@ export const VisualizerModal: React.FC<VisualizerModalProps> = ({
         ctx.stroke();
 
         ctx.restore();
-      } else {
+      } else if (mode === 'cosmic_particles') {
         // Cosmic Particles Starfield Burst
         const centerX = width / 2;
         const centerY = height / 2;
@@ -202,6 +202,92 @@ export const VisualizerModal: React.FC<VisualizerModalProps> = ({
           ctx.beginPath();
           ctx.arc(px, py, (val / 255) * 8 + 2, 0, Math.PI * 2);
           ctx.fill();
+        }
+      } else {
+        // Synthwave Retro 3D Perspective Grid + Audio-Reactive Sun & Horizon
+        const horizonY = height * 0.56;
+        const centerX = width / 2;
+
+        // Bass energy for pulsing sun
+        let bassSum = 0;
+        const bassBins = Math.min(12, bufferLength);
+        for (let i = 0; i < bassBins; i++) bassSum += dataArray[i];
+        const bassLevel = bassBins > 0 ? bassSum / (bassBins * 255) : 0;
+
+        // Sky gradient
+        const skyGrad = ctx.createLinearGradient(0, 0, 0, horizonY);
+        skyGrad.addColorStop(0, '#090218');
+        skyGrad.addColorStop(0.6, '#240b46');
+        skyGrad.addColorStop(1, '#6b185c');
+        ctx.fillStyle = skyGrad;
+        ctx.fillRect(0, 0, width, horizonY);
+
+        // Pulsing Retro Sun
+        const sunRadius = Math.min(width, height) * (0.14 + bassLevel * 0.05);
+        const sunY = horizonY - sunRadius * 0.35;
+        const sunGrad = ctx.createLinearGradient(0, sunY - sunRadius, 0, sunY + sunRadius);
+        sunGrad.addColorStop(0, '#fff275');
+        sunGrad.addColorStop(0.5, '#ff7b54');
+        sunGrad.addColorStop(1, '#ff1e8a');
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(centerX, sunY, sunRadius, 0, Math.PI * 2);
+        ctx.fillStyle = sunGrad;
+        ctx.fill();
+        // Horizontal scanline cutouts on lower half of sun
+        ctx.fillStyle = '#240b46';
+        for (let s = 1; s <= 5; s++) {
+          const sliceY = sunY + (s * sunRadius) / 6;
+          const sliceH = Math.max(1.5, s * 1.1);
+          ctx.fillRect(centerX - sunRadius, sliceY, sunRadius * 2, sliceH);
+        }
+        ctx.restore();
+
+        // Audio-reactive mountain/frequency silhouette along the horizon
+        ctx.beginPath();
+        ctx.moveTo(0, horizonY);
+        const peakCount = 48;
+        const peakStep = Math.max(1, Math.floor(bufferLength / peakCount));
+        for (let i = 0; i <= peakCount; i++) {
+          const px = (i / peakCount) * width;
+          const distFromCenter = Math.abs(i - peakCount / 2) / (peakCount / 2);
+          const amp = (dataArray[Math.min(bufferLength - 1, i * peakStep)] / 255) * (height * 0.22) * (0.35 + distFromCenter * 0.85);
+          ctx.lineTo(px, horizonY - amp);
+        }
+        ctx.lineTo(width, horizonY);
+        ctx.closePath();
+        ctx.fillStyle = '#120428';
+        ctx.fill();
+        ctx.strokeStyle = '#ff2a9d';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // Perspective Neon Grid Floor
+        const floorH = height - horizonY;
+        ctx.strokeStyle = 'rgba(0, 240, 255, 0.45)';
+        ctx.lineWidth = 1.25;
+
+        // Horizontal scrolling depth lines
+        const scrollPhase = (hue * 0.04) % 1;
+        const rowLines = 12;
+        for (let r = 0; r < rowLines; r++) {
+          const t = (r + scrollPhase) / rowLines;
+          const y = horizonY + Math.pow(t, 2.2) * floorH;
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(width, y);
+          ctx.stroke();
+        }
+
+        // Converging vertical perspective lines
+        const colLines = 18;
+        for (let c = -colLines / 2; c <= colLines / 2; c++) {
+          const topX = centerX + c * (width * 0.035);
+          const bottomX = centerX + c * (width * 0.16);
+          ctx.beginPath();
+          ctx.moveTo(topX, horizonY);
+          ctx.lineTo(bottomX, height);
+          ctx.stroke();
         }
       }
 
@@ -276,6 +362,15 @@ export const VisualizerModal: React.FC<VisualizerModalProps> = ({
           >
             <Sparkles className="w-3.5 h-3.5" />
             <span>Cosmic</span>
+          </button>
+          <button
+            onClick={() => setMode('retro_grid')}
+            className={`px-2.5 py-1 rounded text-xs flex items-center gap-1.5 transition-colors ${
+              mode === 'retro_grid' ? 'bg-blue-600 text-white font-bold' : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            <Sun className="w-3.5 h-3.5" />
+            <span>Synthwave</span>
           </button>
         </div>
 
