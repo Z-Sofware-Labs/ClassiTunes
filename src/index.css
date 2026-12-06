@@ -1,6 +1,12 @@
 @import "tailwindcss";
 
 @layer base {
+  @media (max-width: 1280px), (max-height: 740px) {
+    html {
+      font-size: 14px;
+    }
+  }
+
   body {
     background-color: #121212;
     color: #e5e5e5;

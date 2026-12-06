@@ -7,7 +7,8 @@ use windows::core::{w, BOOL};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, GetMonitorInfoW, MonitorFromWindow, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::{
@@ -15,7 +16,8 @@ use windows::Win32::UI::Shell::{
     THBN_CLICKED,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, RegisterWindowMessageW, HICON, ICONINFO, WM_COMMAND,
+    CreateIconIndirect, RegisterWindowMessageW, HICON, ICONINFO, MINMAXINFO, WM_COMMAND,
+    WM_GETMINMAXINFO,
 };
 
 type SUBCLASSPROC = Option<
@@ -274,6 +276,25 @@ unsafe extern "system" fn taskbar_subclass_proc(
         BUTTONS_ADDED.store(false, Ordering::SeqCst);
         install_thumbnail_buttons(h_wnd);
         return LRESULT(0);
+    }
+
+    if u_msg == WM_GETMINMAXINFO {
+        let res = DefSubclassProc(h_wnd, u_msg, w_param, l_param);
+        let monitor = MonitorFromWindow(h_wnd, MONITOR_DEFAULTTONEAREST);
+        if !monitor.is_invalid() {
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut mi).as_bool() && l_param.0 != 0 {
+                let mmi = &mut *(l_param.0 as *mut MINMAXINFO);
+                mmi.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+                mmi.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+                mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+                mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+            }
+        }
+        return res;
     }
 
     if u_msg == WM_COMMAND {
