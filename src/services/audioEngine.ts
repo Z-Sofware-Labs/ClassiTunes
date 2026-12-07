@@ -652,6 +652,9 @@ export class AudioEngine {
           filePath: fsPath,
           replayGainDb: replayGainDb ?? null,
         });
+        if (this.currentPlaybackRate !== 1.0) {
+          invoke('native_audio_set_playback_rate', { rate: this.currentPlaybackRate }).catch(() => {});
+        }
         this.usingNativeBackend = true;
         this.nativeState = state;
         this.loadedMetadataCallbacks.forEach(cb => cb());
@@ -817,6 +820,9 @@ export class AudioEngine {
           durationSecs: Math.max(0.25, seconds || 1),
           replayGainDb: replayGainDb ?? null,
         });
+        if (this.currentPlaybackRate !== 1.0) {
+          invoke('native_audio_set_playback_rate', { rate: this.currentPlaybackRate }).catch(() => {});
+        }
         this.nativeState = state;
         this.loadedMetadataCallbacks.forEach(cb => cb());
         this.startNativePolling();
