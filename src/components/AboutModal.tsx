@@ -155,10 +155,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className={`px-6 py-1 text-xs font-semibold rounded-md shadow-sm border transition-all cursor-pointer ${isLight
-                ? 'bg-gradient-to-b from-white to-slate-100 hover:from-slate-50 hover:to-slate-200 text-slate-800 border-slate-300 hover:border-slate-400 active:shadow-inner'
-                : 'bg-gradient-to-b from-white/15 to-white/5 hover:from-white/20 hover:to-white/10 text-white border-white/15 hover:border-white/25 active:shadow-inner'
-                }`}
+              className="px-6 py-1 text-xs font-semibold rounded-md shadow-sm border transition-all cursor-pointer bg-blue-600 hover:bg-blue-500 text-white border-blue-700 active:shadow-inner"
             >
               OK
             </button>

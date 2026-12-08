@@ -1051,13 +1051,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={() => setShowAddMusicMenu(!showAddMusicMenu)}
             className={`flex items-center gap-1.5 px-2.5 py-1.5 border rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
               isLight
-                ? 'bg-blue-600 border-blue-700 text-white hover:bg-blue-500 shadow-sm'
+                ? 'bg-white border-[#9aa7b9] text-gray-800 hover:bg-[#f0f4f9]'
                 : 'bg-[#252525] border-white/5 hover:bg-[#333] text-gray-200'
             }`}
             id="sidebar-add-music-btn"
             title="Import Music to Library"
           >
-            <Upload className={`w-3 h-3 ${isLight ? 'text-white' : 'text-emerald-400'}`} />
+            <Upload className={`w-3 h-3 ${isLight ? 'text-blue-600' : 'text-emerald-400'}`} />
             <span>Add Music</span>
             <ChevronUp className="w-3 h-3 opacity-80" />
           </button>

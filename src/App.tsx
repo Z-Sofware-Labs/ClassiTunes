@@ -345,6 +345,9 @@ export default function App() {
   }, []);
   const selectedDeviceRef = useRef<Mp3Device | null>(null);
   selectedDeviceRef.current = selectedDevice;
+  const playlistsRef = useRef<Playlist[]>(playlists);
+  playlistsRef.current = playlists;
+  const selectedPlaylistIdRef = useRef<string>('lib_all');
   const activeSyncDeviceRef = useRef<Mp3Device | null>(null);
   const [deviceSyncProgress, setDeviceSyncProgress] = useState<DeviceSyncProgressInfo | null>(null);
 
@@ -713,6 +716,54 @@ export default function App() {
 
               if (otherPaths.length === 0) return;
 
+              // Determine if the drop targeted a specific sidebar device, sidebar playlist, or the currently open view
+              let dropTargetPlaylistId: string | undefined = undefined;
+              let dropTargetDevice: Mp3Device | null = null;
+              const dropPos = (event.payload as any).position as { x: number; y: number } | undefined;
+              if (dropPos && typeof document !== 'undefined') {
+                const dpr = window.devicePixelRatio || 1;
+                const findClosestAt = (x: number, y: number, selector: string) => {
+                  const el = document.elementFromPoint(x, y);
+                  return el?.closest(selector) as HTMLElement | null;
+                };
+                const devEl =
+                  findClosestAt(dropPos.x / dpr, dropPos.y / dpr, '[id^="sidebar-dev-"]') ||
+                  (dpr !== 1 ? findClosestAt(dropPos.x, dropPos.y, '[id^="sidebar-dev-"]') : null);
+                const plEl =
+                  findClosestAt(dropPos.x / dpr, dropPos.y / dpr, '[id^="sidebar-playlist-"]') ||
+                  (dpr !== 1 ? findClosestAt(dropPos.x, dropPos.y, '[id^="sidebar-playlist-"]') : null);
+                const libEl =
+                  findClosestAt(dropPos.x / dpr, dropPos.y / dpr, '[id^="sidebar-lib-"]') ||
+                  (dpr !== 1 ? findClosestAt(dropPos.x, dropPos.y, '[id^="sidebar-lib-"]') : null);
+
+                if (devEl) {
+                  const devId = devEl.id.slice('sidebar-dev-'.length);
+                  dropTargetDevice = connectedDevicesRef.current.find(d => d.id === devId) || null;
+                } else if (plEl) {
+                  const plId = plEl.id.slice('sidebar-playlist-'.length);
+                  const targetPl = playlistsRef.current.find(p => p.id === plId);
+                  if (targetPl && !targetPl.isSmart) {
+                    dropTargetPlaylistId = targetPl.id;
+                  }
+                } else if (!libEl) {
+                  if (selectedDeviceRef.current) {
+                    dropTargetDevice = selectedDeviceRef.current;
+                  } else {
+                    const activePl = playlistsRef.current.find(p => p.id === selectedPlaylistIdRef.current);
+                    if (activePl && (!activePl.systemType || activePl.systemType === 'user') && !activePl.isSmart && !activePl.isFolder) {
+                      dropTargetPlaylistId = activePl.id;
+                    }
+                  }
+                }
+              } else if (selectedDeviceRef.current) {
+                dropTargetDevice = selectedDeviceRef.current;
+              } else {
+                const activePl = playlistsRef.current.find(p => p.id === selectedPlaylistIdRef.current);
+                if (activePl && (!activePl.systemType || activePl.systemType === 'user') && !activePl.isSmart && !activePl.isFolder) {
+                  dropTargetPlaylistId = activePl.id;
+                }
+              }
+
               flushSync(() => {
                 setIsImportingFiles(true);
                 setImportProgress({
@@ -736,7 +787,73 @@ export default function App() {
               });
 
               if (files.length > 0) {
-                await handleImportFiles(files);
+                if (dropTargetDevice) {
+                  await handleImportFiles(files);
+                  const dev = dropTargetDevice;
+                  activeSyncDeviceRef.current = dev;
+                  setDeviceSyncProgress({
+                    active: true,
+                    current: 0,
+                    total: files.length,
+                    title: files[0].split(/[/\\]/).pop() || 'Starting transfer...',
+                    deviceName: dev.name,
+                    isComplete: false,
+                  });
+                  const savedTemplate = localStorage.getItem(`classitunes_device_template_${dev.mountPoint}`) || '{Artist}/{Album}/{TrackNumber} - {Title}';
+                  let transcodeEnabled = false;
+                  let transcodeFormat = 'MP3';
+                  let transcodeBitrate = 256;
+                  let transcodeDownmixMono = false;
+                  let transcodeDownsample44k = true;
+                  try {
+                    const stored = localStorage.getItem('classitunes_settings');
+                    if (stored) {
+                      const parsed = JSON.parse(stored);
+                      if (parsed.transcodeOnSync !== undefined) transcodeEnabled = Boolean(parsed.transcodeOnSync);
+                      if (parsed.transcodeFormat) transcodeFormat = parsed.transcodeFormat;
+                      if (parsed.transcodeBitrate) transcodeBitrate = parseInt(parsed.transcodeBitrate, 10) || 256;
+                      if (parsed.transcodeDownmixMono !== undefined) transcodeDownmixMono = Boolean(parsed.transcodeDownmixMono);
+                      if (parsed.transcodeDownsample44k !== undefined) transcodeDownsample44k = Boolean(parsed.transcodeDownsample44k);
+                    }
+                  } catch {}
+                  try {
+                    await syncTracksToDevice({
+                      mountPoint: dev.mountPoint,
+                      tracks: files.map((fp, idx) => ({
+                        id: `drop_${Date.now()}_${idx}`,
+                        filePath: fp,
+                        title: (fp.split(/[/\\]/).pop() || 'Track').replace(/\.[^.]+$/, ''),
+                      })),
+                      namingTemplate: savedTemplate,
+                      syncPlaylists: false,
+                      transcodeEnabled,
+                      transcodeFormat,
+                      transcodeBitrate,
+                      transcodeDownmixMono,
+                      transcodeDownsample44k,
+                      mirrorSync: false,
+                    });
+                    setDeviceSyncProgress({
+                      active: true,
+                      current: files.length,
+                      total: files.length,
+                      title: 'Transfer complete',
+                      deviceName: dev.name,
+                      isComplete: true,
+                    });
+                    setTimeout(() => {
+                      setDeviceSyncProgress(null);
+                      activeSyncDeviceRef.current = null;
+                    }, 2500);
+                    refreshDevices();
+                  } catch (err) {
+                    console.error('Failed to transfer dropped files to device:', err);
+                    setDeviceSyncProgress(null);
+                    activeSyncDeviceRef.current = null;
+                  }
+                } else {
+                  await handleImportFiles(files, dropTargetPlaylistId);
+                }
               } else {
                 setIsImportingFiles(false);
                 setImportProgress(null);
@@ -1125,6 +1242,7 @@ export default function App() {
     }
     return 'lib_music';
   });
+  selectedPlaylistIdRef.current = selectedPlaylistId;
   const [partyShuffleSeed, setPartyShuffleSeed] = useState<number>(() => Date.now());
   const [searchQuery, setSearchQuery] = useState<string>('');
   const handleClearSearch = useCallback(() => {
