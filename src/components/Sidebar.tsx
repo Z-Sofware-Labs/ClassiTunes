@@ -19,6 +19,8 @@ interface SidebarProps {
   onEditSmartPlaylist?: (playlist: Playlist) => void;
   onRenamePlaylist?: (id: string, newName: string) => void;
   onDeletePlaylist: (id: string) => void;
+  onExportPlaylistM3u?: (playlist: Playlist) => void;
+  onImportPlaylistM3u?: () => void;
   onDropTracksToPlaylist: (trackIds: string[], playlistId: string) => void;
   onReorderPlaylists?: (reorderedPlaylists: Playlist[]) => void;
   onImportFiles: (files: FileList | File[] | string[], targetPlaylistId?: string) => void;
@@ -53,6 +55,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onEditSmartPlaylist,
   onRenamePlaylist,
   onDeletePlaylist,
+  onExportPlaylistM3u,
+  onImportPlaylistM3u,
   onDropTracksToPlaylist,
   onReorderPlaylists,
   onImportFiles,
@@ -87,6 +91,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   });
   const [showFullArtModal, setShowFullArtModal] = useState(false);
   const [showAddMusicMenu, setShowAddMusicMenu] = useState(false);
+  const [showAddPlaylistMenu, setShowAddPlaylistMenu] = useState(false);
   const [dragOverPlaylistId, setDragOverPlaylistId] = useState<string | null>(null);
   const [draggingPlaylistId, setDraggingPlaylistId] = useState<string | null>(null);
   const [dropPosition, setDropPosition] = useState<'before' | 'after' | 'into' | null>(null);
@@ -592,44 +597,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             isLight ? 'text-[#4c5a6f]' : 'text-gray-500'
           }`}>
             <span>PLAYLISTS</span>
-            <div className="flex items-center gap-1">
-              {onCreateSmartPlaylist && (
-                <button
-                  onClick={onCreateSmartPlaylist}
-                  className={`p-0.5 rounded flex items-center gap-0.5 text-[10px] ${
-                    isLight ? 'hover:bg-black/10 text-purple-700 hover:text-purple-900 font-bold' : 'hover:bg-white/10 text-purple-400 hover:text-purple-300 font-bold'
-                  }`}
-                  title="New Smart Playlist..."
-                  id="new-smart-playlist-header-btn"
-                >
-                  <Sparkles className="w-3 h-3 text-purple-500" />
-                </button>
-              )}
-              {onCreatePlaylistFolder && (
-                <button
-                  onClick={() => {
-                    const activePl = playlists.find(p => p.id === selectedPlaylistId);
-                    onCreatePlaylistFolder(activePl?.isFolder ? activePl.id : activePl?.parentId);
-                  }}
-                  className={`p-0.5 rounded ${isLight ? 'hover:bg-black/10 text-blue-700 hover:text-blue-900' : 'hover:bg-white/10 text-blue-400 hover:text-blue-300'}`}
-                  title="New Playlist Folder"
-                  id="new-folder-header-btn"
-                >
-                  <FolderPlus className="w-3.5 h-3.5 text-blue-500" />
-                </button>
-              )}
-              <button
-                onClick={() => {
-                  const activePl = playlists.find(p => p.id === selectedPlaylistId);
-                  onCreatePlaylist(activePl?.isFolder ? activePl.id : activePl?.parentId);
-                }}
-                className={`p-0.5 rounded ${isLight ? 'hover:bg-black/10 text-gray-700 hover:text-black' : 'hover:bg-white/10 text-gray-400 hover:text-white'}`}
-                title="Create New Regular Playlist"
-                id="new-playlist-header-btn"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
           </div>
 
           <div className="space-y-0.5">
@@ -987,21 +954,97 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className={`p-3 border-t flex items-center justify-between gap-1 shrink-0 ${
         isLight ? 'bg-[#cbd5e3] border-[#8a96a5]' : 'bg-[#161616] border-black/30'
       }`}>
-        <button
-          onClick={() => {
-            const activePl = playlists.find(p => p.id === selectedPlaylistId);
-            onCreatePlaylist(activePl?.isFolder ? activePl.id : activePl?.parentId);
-          }}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 border rounded-md text-[11px] font-medium transition-colors ${
-            isLight
-              ? 'bg-white border-[#9aa7b9] text-gray-800 hover:bg-[#f0f4f9]'
-              : 'bg-[#252525] border-white/5 hover:bg-[#333] text-gray-200'
-          }`}
-          id="sidebar-add-playlist-btn"
-        >
-          <Plus className={`w-3 h-3 ${isLight ? 'text-blue-600' : 'text-indigo-400'}`} />
-          <span>New Playlist</span>
-        </button>
+        <div className="relative">
+          <button
+            onClick={() => setShowAddPlaylistMenu(!showAddPlaylistMenu)}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 border rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+              isLight
+                ? 'bg-white border-[#9aa7b9] text-gray-800 hover:bg-[#f0f4f9]'
+                : 'bg-[#252525] border-white/5 hover:bg-[#333] text-gray-200'
+            }`}
+            id="sidebar-add-playlist-btn"
+          >
+            <Plus className={`w-3 h-3 ${isLight ? 'text-blue-600' : 'text-indigo-400'}`} />
+            <span>New Playlist</span>
+            <ChevronUp className="w-3 h-3 opacity-80" />
+          </button>
+
+          {showAddPlaylistMenu && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setShowAddPlaylistMenu(false)}
+              />
+              <div className={`absolute bottom-full left-0 mb-1.5 z-50 min-w-[168px] py-1 rounded-lg border shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-100 ${
+                isLight ? 'bg-white/95 border-gray-300 text-gray-800' : 'bg-[#282828]/95 border-white/10 text-gray-200'
+              }`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddPlaylistMenu(false);
+                    const activePl = playlists.find(p => p.id === selectedPlaylistId);
+                    onCreatePlaylist(activePl?.isFolder ? activePl.id : activePl?.parentId);
+                  }}
+                  className={`w-full px-3 py-1.5 text-left text-xs flex items-center gap-2 transition-colors cursor-pointer ${
+                    isLight ? 'hover:bg-blue-50 text-gray-800' : 'hover:bg-white/10 text-gray-200'
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5 text-blue-500" />
+                  <span>New Playlist</span>
+                </button>
+                {onCreateSmartPlaylist && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddPlaylistMenu(false);
+                      onCreateSmartPlaylist();
+                    }}
+                    className={`w-full px-3 py-1.5 text-left text-xs flex items-center gap-2 transition-colors cursor-pointer ${
+                      isLight ? 'hover:bg-blue-50 text-gray-800' : 'hover:bg-white/10 text-gray-200'
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-purple-500" />
+                    <span>New Smart Playlist</span>
+                  </button>
+                )}
+                {onCreatePlaylistFolder && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddPlaylistMenu(false);
+                      const activePl = playlists.find(p => p.id === selectedPlaylistId);
+                      onCreatePlaylistFolder(activePl?.isFolder ? activePl.id : activePl?.parentId);
+                    }}
+                    className={`w-full px-3 py-1.5 text-left text-xs flex items-center gap-2 transition-colors cursor-pointer ${
+                      isLight ? 'hover:bg-blue-50 text-gray-800' : 'hover:bg-white/10 text-gray-200'
+                    }`}
+                  >
+                    <FolderPlus className="w-3.5 h-3.5 text-blue-500" />
+                    <span>New Folder</span>
+                  </button>
+                )}
+                {onImportPlaylistM3u && (
+                  <>
+                    <div className={`border-t my-1 ${isLight ? 'border-gray-200' : 'border-white/10'}`} />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddPlaylistMenu(false);
+                        onImportPlaylistM3u();
+                      }}
+                      className={`w-full px-3 py-1.5 text-left text-xs flex items-center gap-2 transition-colors cursor-pointer ${
+                        isLight ? 'hover:bg-blue-50 text-gray-800' : 'hover:bg-white/10 text-gray-200'
+                      }`}
+                    >
+                      <Upload className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>Import Playlist</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </div>
 
         <div className="relative">
           <button
@@ -1322,6 +1365,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </button>
                   )}
 
+                  {onExportPlaylistM3u && (
+                    <button
+                      onClick={() => {
+                        const pl = sidebarContextMenu.targetPlaylist!;
+                        setSidebarContextMenu(null);
+                        onExportPlaylistM3u(pl);
+                      }}
+                      className={`w-full px-3 py-1.5 flex items-center gap-2.5 transition-colors ${
+                        isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-indigo-600 hover:text-white'
+                      }`}
+                    >
+                      <Upload className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>Export Playlist (.m3u8)</span>
+                    </button>
+                  )}
+
                   {sidebarContextMenu.targetPlaylist.isSmart && onEditSmartPlaylist && (
                     <button
                       onClick={() => {
@@ -1336,48 +1395,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <Sliders className="w-3.5 h-3.5 text-purple-500" />
                       <span>Edit Smart Rules...</span>
                     </button>
-                  )}
-
-                  {/* Move to Folder Section */}
-                  {userPlaylists.some(p => p.isFolder) && onMovePlaylistToFolder && (
-                    <>
-                      <div className={`border-t my-1 ${isLight ? 'border-gray-200' : 'border-white/10'}`} />
-                      <div className={`px-3 py-1 text-[10px] font-bold uppercase tracking-wider ${
-                        isLight ? 'text-gray-500' : 'text-gray-400'
-                      }`}>
-                        Move To Folder:
-                      </div>
-                      {userPlaylists.filter(p => p.isFolder && p.id !== sidebarContextMenu.targetPlaylist?.parentId).map(folder => (
-                        <button
-                          key={folder.id}
-                          onClick={() => {
-                            const plId = sidebarContextMenu.targetPlaylist!.id;
-                            setSidebarContextMenu(null);
-                            onMovePlaylistToFolder(plId, folder.id);
-                          }}
-                          className={`w-full px-3 py-1 flex items-center gap-2 pl-4 text-[11px] ${
-                            isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-indigo-600 hover:text-white'
-                          }`}
-                        >
-                          <Folder className="w-3 h-3 text-blue-400 shrink-0" />
-                          <span className="truncate">{folder.name}</span>
-                        </button>
-                      ))}
-                      {sidebarContextMenu.targetPlaylist.parentId && (
-                        <button
-                          onClick={() => {
-                            const plId = sidebarContextMenu.targetPlaylist!.id;
-                            setSidebarContextMenu(null);
-                            onMovePlaylistToFolder(plId, undefined);
-                          }}
-                          className={`w-full px-3 py-1 flex items-center gap-2 pl-4 text-[11px] italic text-amber-500 ${
-                            isLight ? 'hover:bg-amber-100' : 'hover:bg-white/10'
-                          }`}
-                        >
-                          <span>Move to Top Level</span>
-                        </button>
-                      )}
-                    </>
                   )}
 
                   <div className={`border-t my-1 ${isLight ? 'border-gray-200' : 'border-white/10'}`} />

@@ -5,7 +5,7 @@ import {
   Play, Volume2, Star, ArrowUp, ArrowDown, MoreHorizontal, 
   Trash2, Info, FolderPlus, Folder, Disc, Upload, Music, Check,
   Columns, SlidersHorizontal, RotateCcw, Search, X,
-  ChevronUp, ChevronDown, GripVertical
+  ChevronUp, ChevronDown, GripVertical, AlertCircle
 } from 'lucide-react';
 import { ImportMusicButton } from './ImportMusicButton';
 import { platformInfo } from '../utils/platform';
@@ -27,6 +27,7 @@ interface ListViewProps {
   onStartImporting?: (statusText?: string) => void;
   theme?: 'dark' | 'light';
   selectedTrackIds?: string[];
+  missingTrackIds?: Set<string>;
   onSelectionChange?: (ids: string[]) => void;
   searchQuery?: string;
   onClearSearch?: () => void;
@@ -231,6 +232,7 @@ interface TrackRowProps {
   isCurrentPlaying: boolean;
   isPlaying: boolean;
   isSelected: boolean;
+  isMissing?: boolean;
   isCheckedTrack: boolean;
   isZebraOdd: boolean;
   visibleColumns: ColumnId[];
@@ -262,6 +264,7 @@ const TrackRow = React.memo<TrackRowProps>(({
   isCurrentPlaying,
   isPlaying,
   isSelected,
+  isMissing = false,
   isCheckedTrack,
   isZebraOdd,
   visibleColumns,
@@ -401,8 +404,16 @@ const TrackRow = React.memo<TrackRowProps>(({
                 style={{ width: `${colWidth}px` }}
                 className={`${pyClass} px-3 truncate font-medium text-[12px]`}
               >
-                <div className="flex items-center gap-2">
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
                   <span className="truncate">{track.title}</span>
+                  {isMissing && (
+                    <span
+                      title="Original file could not be found"
+                      className="inline-flex shrink-0"
+                    >
+                      <AlertCircle className={`w-3.5 h-3.5 ${isSelected ? 'text-white' : 'text-amber-500'}`} />
+                    </span>
+                  )}
                 </div>
               </td>
             );
@@ -676,6 +687,7 @@ const ListViewComponent: React.FC<ListViewProps> = ({
   onStartImporting,
   theme = 'dark',
   selectedTrackIds: propSelectedTrackIds,
+  missingTrackIds,
   onSelectionChange,
   searchQuery,
   onClearSearch,
@@ -1756,6 +1768,7 @@ const ListViewComponent: React.FC<ListViewProps> = ({
                   isCurrentPlaying={isCurrentPlaying}
                   isPlaying={isPlaying}
                   isSelected={isSelected}
+                  isMissing={Boolean(missingTrackIds && missingTrackIds.has(track.id))}
                   isCheckedTrack={isCheckedTrack}
                   isZebraOdd={isZebraOdd}
                   visibleColumns={visibleColumns}

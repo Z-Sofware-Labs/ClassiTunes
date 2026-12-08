@@ -638,20 +638,33 @@ export class AudioEngine {
     }
   }
 
+  private playGeneration = 0;
+
+  private isNativeSupportedPath(fsPath: string | null | undefined): boolean {
+    if (!fsPath) return false;
+    const ext = fsPath.split('.').pop()?.toLowerCase() || '';
+    // Only route codecs enabled in Symphonia (Cargo.toml); skip .m4a/.aac/.mp4/.alac/.wma
+    // so they start instantly via HTML5 audio instead of waiting for Rust to fail.
+    return ext === 'mp3' || ext === 'flac' || ext === 'wav' || ext === 'ogg' || ext === 'oga' || ext === 'aiff' || ext === 'aif';
+  }
+
   public async playTrack(url: string, replayGainDb?: number, filePathHint?: string, trackInfo?: { sizeBytes?: number }): Promise<void> {
+    const playGen = ++this.playGeneration;
     const fsPath = filePathHint || this.extractFsPathFromUrl(url);
 
     // ── Try Pure-Rust Native Audio Engine First on Tauri Desktop ──────────────
-    if (this.isTauriEnv() && fsPath) {
+    if (this.isTauriEnv() && fsPath && this.isNativeSupportedPath(fsPath)) {
       try {
         // Pause any active HTML5 decks first
         this.decks.forEach(d => d?.audio.pause());
 
         const { invoke } = await import('@tauri-apps/api/core');
+        if (playGen !== this.playGeneration) return;
         const state = await invoke<NativePlaybackState>('native_audio_play', {
           filePath: fsPath,
           replayGainDb: replayGainDb ?? null,
         });
+        if (playGen !== this.playGeneration) return;
         if (this.currentPlaybackRate !== 1.0) {
           invoke('native_audio_set_playback_rate', { rate: this.currentPlaybackRate }).catch(() => {});
         }
@@ -695,6 +708,7 @@ export class AudioEngine {
     // On Linux/Tauri, convert the asset:// URL to a blob: URL to bypass the
     // WebKit2GTK GStreamer sandbox that blocks system codec plugins (error 4).
     const resolvedUrl = await this.resolveAudioUrl(url, filePathHint);
+    if (playGen !== this.playGeneration) return;
     this.revokeStaleBlobUrls(resolvedUrl);
     // Pause current deck and reset before changing source
     deck.audio.pause();
@@ -713,44 +727,12 @@ export class AudioEngine {
     deck.normalizationGain = 1;
     this.applyDeckGain(deck);
 
-    // Wait for the browser media pipeline to buffer the beginning of the file (readyState >= HAVE_CURRENT_DATA)
-    // so playback starts strictly from frame 0 and doesn't skip into the middle of the stream.
-    const prepareAudioStart = (): Promise<void> => {
-      return new Promise<void>((resolve) => {
-        if (deck.audio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-          try { deck.audio.currentTime = 0; } catch (_) {}
-          resolve();
-          return;
-        }
-        let settled = false;
-        const onReady = () => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          try { deck.audio.currentTime = 0; } catch (_) {}
-          resolve();
-        };
-        const cleanup = () => {
-          deck.audio.removeEventListener('loadeddata', onReady);
-          deck.audio.removeEventListener('canplay', onReady);
-          deck.audio.removeEventListener('error', onReady);
-        };
-        deck.audio.addEventListener('loadeddata', onReady, { once: true });
-        deck.audio.addEventListener('canplay', onReady, { once: true });
-        deck.audio.addEventListener('error', onReady, { once: true });
-        // Max wait 100ms; the local HTTP stream server (Linux) and asset:// (Windows/macOS)
-        // both respond within a few milliseconds, so 250ms was unnecessary dead time.
-        setTimeout(onReady, 100);
-      });
-    };
-
-    await prepareAudioStart();
-
     let finalUrl = resolvedUrl;
     try {
       deck.audio.playbackRate = this.currentPlaybackRate;
       (deck.audio as any).preservesPitch = true;
       await deck.audio.play();
+      if (playGen !== this.playGeneration) return;
       if ((import.meta as any).env?.DEV) {
         console.debug(
           `[AudioEngine] play() resolved — currentTime: ${deck.audio.currentTime}, ` +
@@ -758,17 +740,20 @@ export class AudioEngine {
         );
       }
     } catch (e) {
+      if (playGen !== this.playGeneration || (e instanceof DOMException && e.name === 'AbortError')) {
+        return;
+      }
       // If direct playback failed and the url is an asset:// URL or local path that wasn't already a blob,
       // attempt reading directly from the filesystem as a resilient fallback for any OS.
       if (this.isTauriEnv() && !finalUrl.startsWith('blob:') && this.extractFsPathFromUrl(url)) {
         console.warn('Playback error with direct URL, attempting blob fallback:', e);
         const fallbackBlobUrl = await this.createBlobUrlFromFs(url);
+        if (playGen !== this.playGeneration) return;
         if (fallbackBlobUrl) {
           this.revokeStaleBlobUrls(fallbackBlobUrl);
           deck.audio.pause();
           deck.audio.src = fallbackBlobUrl;
           deck.audio.load();
-          await prepareAudioStart();
           finalUrl = fallbackBlobUrl;
           try {
             await deck.audio.play();
@@ -812,7 +797,7 @@ export class AudioEngine {
     const fsPath = filePathHint || this.extractFsPathFromUrl(url);
 
     // ── Try Pure-Rust Native Dual-Deck Crossfade First ────────────────────────
-    if (this.usingNativeBackend && this.isTauriEnv() && fsPath) {
+    if (this.usingNativeBackend && this.isTauriEnv() && fsPath && this.isNativeSupportedPath(fsPath)) {
       try {
         const { invoke } = await import('@tauri-apps/api/core');
         const state = await invoke<NativePlaybackState>('native_audio_crossfade', {
