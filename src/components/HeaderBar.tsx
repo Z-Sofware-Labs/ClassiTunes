@@ -49,6 +49,7 @@ interface HeaderBarProps {
   importProgress?: LibraryImportProgressInfo | null;
   isImporting?: boolean;
   onStopDeviceSync?: () => void;
+  onCancelImport?: () => void;
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
@@ -74,6 +75,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   importProgress,
   isImporting,
   onStopDeviceSync,
+  onCancelImport,
 }) => {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -89,7 +91,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   useEffect(() => {
     const unsubTime = audioEngine.onTimeUpdate(() => {
       if (!isDraggingSeek) {
-        setCurrentTime(audioEngine.getCurrentTime());
+        const next = audioEngine.getCurrentTime();
+        setCurrentTime(prev => (Math.abs(next - prev) >= 0.15 ? next : prev));
       }
     });
 
@@ -555,6 +558,19 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                         <XCircle className="w-3 h-3" />
                       </button>
                     )}
+                    {!(deviceSyncProgress && deviceSyncProgress.active) && isImporting && importProgress && onCancelImport && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCancelImport();
+                        }}
+                        className="absolute right-2 top-1 p-0.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-gray-400 hover:text-red-500 transition-colors z-10"
+                        title="Cancel"
+                      >
+                        <XCircle className="w-3 h-3" />
+                      </button>
+                    )}
                     <div className="w-full flex items-center justify-center text-center text-[11px] leading-tight px-6 font-medium overflow-hidden">
                       <div className="flex items-center justify-center gap-1.5 truncate max-w-full">
                         <RefreshCw className={`w-3 h-3 shrink-0 ${
@@ -645,6 +661,19 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                     }}
                     className="absolute right-2 top-1 p-0.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-gray-400 hover:text-red-500 transition-colors z-10"
                     title="Stop sync"
+                  >
+                    <XCircle className="w-3 h-3" />
+                  </button>
+                )}
+                {!(deviceSyncProgress && deviceSyncProgress.active) && isImporting && importProgress && onCancelImport && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCancelImport();
+                    }}
+                    className="absolute right-2 top-1 p-0.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-gray-400 hover:text-red-500 transition-colors z-10"
+                    title="Cancel"
                   >
                     <XCircle className="w-3 h-3" />
                   </button>

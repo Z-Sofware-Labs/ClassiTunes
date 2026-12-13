@@ -6,7 +6,25 @@ use std::collections::VecDeque;
 use std::f32::consts::PI;
 use std::fs::File;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Mutex, OnceLock,
+};
+
+static ATOMIC_CURRENT_TIME_MS: AtomicU64 = AtomicU64::new(0);
+static ATOMIC_DURATION_MS: AtomicU64 = AtomicU64::new(0);
+static ATOMIC_PAUSED: AtomicBool = AtomicBool::new(true);
+static ATOMIC_ENDED: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+fn publish_atomic_state(current_secs: f64, duration_secs: f64, paused: bool, ended: bool) {
+    ATOMIC_CURRENT_TIME_MS.store((current_secs.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+    ATOMIC_DURATION_MS.store((duration_secs.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+    ATOMIC_PAUSED.store(paused, Ordering::Relaxed);
+    if ended {
+        ATOMIC_ENDED.store(true, Ordering::Release);
+    }
+}
 use symphonia::core::audio::conv::FromSample;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
@@ -657,6 +675,17 @@ impl EngineSharedState {
                 }
             }
         }
+
+        let (cur_t, dur_t) = self
+            .active_deck
+            .as_ref()
+            .map(|d| (d.current_time_secs, d.duration_secs))
+            .unwrap_or((0.0, 0.0));
+        let ended = self.ended_flag;
+        if ended {
+            self.ended_flag = false;
+        }
+        publish_atomic_state(cur_t, dur_t, self.paused, ended);
     }
 }
 
@@ -929,6 +958,8 @@ pub fn native_audio_play(file_path: String, replay_gain_db: Option<f64>) -> Resu
     guard.active_deck = Some(deck);
     guard.paused = false;
     guard.ended_flag = false;
+    ATOMIC_ENDED.store(false, Ordering::Release);
+    publish_atomic_state(0.0, duration, false, false);
 
     Ok(NativeAudioState {
         current_time: 0.0,
@@ -965,6 +996,8 @@ pub fn native_audio_crossfade(
     guard.active_deck = Some(next_deck);
     guard.paused = false;
     guard.ended_flag = false;
+    ATOMIC_ENDED.store(false, Ordering::Release);
+    publish_atomic_state(0.0, duration, false, false);
 
     Ok(NativeAudioState {
         current_time: 0.0,
@@ -979,6 +1012,7 @@ pub fn native_audio_pause() -> Result<(), String> {
     if let Some(state_arc) = ENGINE_STATE.get() {
         if let Ok(mut guard) = state_arc.lock() {
             guard.paused = true;
+            ATOMIC_PAUSED.store(true, Ordering::Relaxed);
         }
     }
     Ok(())
@@ -990,6 +1024,7 @@ pub fn native_audio_resume() -> Result<(), String> {
         if let Ok(mut guard) = state_arc.lock() {
             if guard.active_deck.is_some() {
                 guard.paused = false;
+                ATOMIC_PAUSED.store(false, Ordering::Relaxed);
             }
         }
     }
@@ -1005,6 +1040,8 @@ pub fn native_audio_stop() -> Result<(), String> {
             guard.crossfade = None;
             guard.ended_flag = false;
             guard.visualizer_ring.clear();
+            ATOMIC_ENDED.store(false, Ordering::Release);
+            publish_atomic_state(0.0, 0.0, true, false);
         }
     }
     Ok(())
@@ -1018,6 +1055,8 @@ pub fn native_audio_seek(seconds: f64) -> Result<(), String> {
             if let Some(ref mut deck) = guard.active_deck {
                 deck.seek(seconds);
                 guard.ended_flag = false;
+                ATOMIC_ENDED.store(false, Ordering::Release);
+                publish_atomic_state(deck.current_time_secs, deck.duration_secs, guard.paused, false);
             }
         }
     }
@@ -1092,30 +1131,12 @@ pub fn native_audio_set_playback_rate(rate: f64) -> Result<(), String> {
 
 #[tauri::command]
 pub fn native_audio_get_state() -> NativeAudioState {
-    if let Some(state_arc) = ENGINE_STATE.get() {
-        if let Ok(mut guard) = state_arc.lock() {
-            let (current_time, duration) = guard
-                .active_deck
-                .as_ref()
-                .map(|d| (d.current_time_secs, d.duration_secs))
-                .unwrap_or((0.0, 0.0));
-            let ended = guard.ended_flag;
-            if ended {
-                guard.ended_flag = false;
-            }
-            return NativeAudioState {
-                current_time,
-                duration,
-                paused: guard.paused,
-                ended,
-            };
-        }
-    }
+    let ended = ATOMIC_ENDED.swap(false, Ordering::AcqRel);
     NativeAudioState {
-        current_time: 0.0,
-        duration: 0.0,
-        paused: true,
-        ended: false,
+        current_time: ATOMIC_CURRENT_TIME_MS.load(Ordering::Relaxed) as f64 / 1000.0,
+        duration: ATOMIC_DURATION_MS.load(Ordering::Relaxed) as f64 / 1000.0,
+        paused: ATOMIC_PAUSED.load(Ordering::Relaxed),
+        ended,
     }
 }
 

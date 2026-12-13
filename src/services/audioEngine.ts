@@ -122,7 +122,7 @@ export class AudioEngine {
       } finally {
         inFlight = false;
       }
-    }, 125);
+    }, 250);
   }
 
   private stopNativePolling(): void {

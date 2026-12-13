@@ -1361,6 +1361,28 @@ export async function listConnectedDevices(): Promise<Mp3Device[]> {
   }
 }
 
+export async function installFfmpeg(): Promise<{ success: boolean; message: string }> {
+  if (!isTauri()) return { success: false, message: 'Only available in the desktop app.' };
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const msg = await invoke<string>('install_ffmpeg');
+    return { success: true, message: msg };
+  } catch (e: any) {
+    return { success: false, message: typeof e === 'string' ? e : (e?.message || String(e)) };
+  }
+}
+
+export async function convertWmaToM4a(filePath: string): Promise<string | null> {
+  if (!isTauri()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<string>('convert_wma_to_m4a', { filePath });
+  } catch (e) {
+    console.error('Failed to convert WMA to M4A:', e);
+    return null;
+  }
+}
+
 export async function syncTracksToDevice(payload: DeviceSyncPayload): Promise<DeviceSyncResult | null> {
   if (!isTauri()) return null;
   try {

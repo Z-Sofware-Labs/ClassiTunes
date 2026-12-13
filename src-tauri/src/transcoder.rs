@@ -267,12 +267,33 @@ fn macos_transcode(
 
     cmd.arg(src).arg(dest);
 
-    let res = cmd.output().map_err(|e| format!("Failed to run afconvert: {e}"))?;
-    if res.status.success() && dest.exists() {
-        Ok(())
-    } else {
-        transcode_to_wav_pure_rust(src, dest, options)
+    if let Ok(res) = cmd.output() {
+        if res.status.success() && dest.exists() {
+            return Ok(());
+        }
     }
+
+    // Fallback to ffmpeg (e.g. for .wma files unsupported by afconvert); check common Homebrew paths too
+    for ffmpeg_bin in ["ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"] {
+        let mut ff = std::process::Command::new(ffmpeg_bin);
+        ff.args(["-y", "-i"])
+            .arg(src)
+            .args(["-b:a", &format!("{}k", options.bitrate_kbps)]);
+        if options.downsample_44k {
+            ff.args(["-ar", "44100"]);
+        }
+        if options.downmix_mono {
+            ff.args(["-ac", "1"]);
+        }
+        ff.arg(dest);
+        if let Ok(out) = ff.output() {
+            if out.status.success() && dest.exists() {
+                return Ok(());
+            }
+        }
+    }
+
+    transcode_to_wav_pure_rust(src, dest, options)
 }
 
 // ---------------------------------------------------------------------------

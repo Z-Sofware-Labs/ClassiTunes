@@ -15,7 +15,7 @@ import { exportPlaylistToDesktopCsv } from './utils/csvExport';
 import { exportPlaylistToM3u, pickAndReadM3uFile, parseM3uEntries } from './utils/m3uExport';
 import { isInternalDragActive, resetDragCursor, CUSTOM_DROP_PLAYLIST_EVENT, CUSTOM_DROP_DEVICE_EVENT } from './utils/customDrag';
 import { ContextMenu, ContextMenuState } from './components/ContextMenu';
-import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, listConnectedDevices, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, SyncProgressEvent } from './utils/tauriWindow';
+import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, listConnectedDevices, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, convertWmaToM4a, installFfmpeg, SyncProgressEvent } from './utils/tauriWindow';
 import { platformInfo } from './utils/platform';
 import { hydrateTrackMedia, saveTracksMetadata, getTracksMetadata, deleteMediaFile, clearAllMediaStorage, getCachedArtwork, setCachedArtwork, clearCachedArtwork, dataURLtoBlob, saveMediaFile, savePlaybackMetadata, getAllPlaybackMetadata, deletePlaybackMetadata, trimArtworkBlobs, internTrackStrings, extractPlaybackMetadataFromTracks } from './services/mediaStorage';
 import { Upload, Music, Disc, X } from 'lucide-react';
@@ -475,6 +475,12 @@ export default function App() {
     setDeviceSyncProgress(prev => prev ? { ...prev, isComplete: false, title: 'Stopping sync...' } : null);
     await cancelDeviceSync();
     setDeviceSyncProgress(prev => prev ? { ...prev, isComplete: true, title: 'Sync stopped' } : null);
+  };
+
+  const cancelImportRef = useRef(false);
+  const handleCancelImport = () => {
+    cancelImportRef.current = true;
+    setImportProgress(prev => prev ? { ...prev, statusText: 'Cancelling...' } : null);
   };
 
   const handleDropTracksToDevice = async (trackIds: string[], dev: Mp3Device, skipDuplicateCheck = false) => {
@@ -2818,6 +2824,13 @@ function hashString(str: string): string {
     onConfirm: () => void;
   } | null>(null);
 
+  const [ffmpegInstallPrompt, setFfmpegInstallPrompt] = useState<{
+    failedWmaPaths: string[];
+    targetPlaylistId?: string;
+    installing: boolean;
+    error?: string;
+  } | null>(null);
+
   const confirmDuplicateAdd = (confirm: boolean) => {
     if (!duplicateAddRequest) return;
     const req = duplicateAddRequest;
@@ -3144,6 +3157,7 @@ function hashString(str: string): string {
     }
 
     // Immediately trigger importing UI so screen doesn't freeze
+    cancelImportRef.current = false;
     flushSync(() => {
       setIsImportingFiles(true);
       setImportProgress(prev => prev || { current: 0, total: 0, statusText: 'Preparing audio files for import...' });
@@ -3151,6 +3165,55 @@ function hashString(str: string): string {
 
     // Yield to allow browser to render loading modal on screen immediately
     await new Promise(r => setTimeout(r, 20));
+
+    // Automatically convert .wma files to .m4a on import with live LCD panel status
+    if (isTauri() && pathsArray.length > 0) {
+      const wmaIndices: number[] = [];
+      for (let i = 0; i < pathsArray.length; i++) {
+        if (/\.wma$/i.test(pathsArray[i])) {
+          wmaIndices.push(i);
+        }
+      }
+      if (wmaIndices.length > 0) {
+        const updatedPaths = [...pathsArray];
+        const failedWmaPaths: string[] = [];
+        for (let k = 0; k < wmaIndices.length; k++) {
+          if (cancelImportRef.current) {
+            setIsImportingFiles(false);
+            setImportProgress(null);
+            return;
+          }
+          const idx = wmaIndices[k];
+          const wmaPath = updatedPaths[idx];
+          const fileName = wmaPath.split(/[/\\]/).pop() || 'audio.wma';
+          setImportProgress({
+            current: k,
+            total: wmaIndices.length,
+            statusText: `Converting WMA to M4A (${k + 1}/${wmaIndices.length}): ${fileName}`,
+            phase: 'importing',
+          });
+          const convertedPath = await convertWmaToM4a(wmaPath);
+          if (cancelImportRef.current) {
+            setIsImportingFiles(false);
+            setImportProgress(null);
+            return;
+          }
+          if (convertedPath) {
+            updatedPaths[idx] = convertedPath;
+          } else {
+            failedWmaPaths.push(wmaPath);
+          }
+        }
+        if (failedWmaPaths.length > 0 && (platformInfo.isMacOS || platformInfo.isLinux)) {
+          setFfmpegInstallPrompt({
+            failedWmaPaths,
+            targetPlaylistId,
+            installing: false,
+          });
+        }
+        pathsArray = updatedPaths;
+      }
+    }
 
     setImportProgress({
       current: 0,
@@ -3941,6 +4004,7 @@ function hashString(str: string): string {
         importProgress={importProgress}
         isImporting={isImportingFiles}
         onStopDeviceSync={handleStopDeviceSync}
+        onCancelImport={handleCancelImport}
       />
 
       {/* Main Content Area: Sidebar + Active View */}
@@ -4359,6 +4423,77 @@ function hashString(str: string): string {
             <div className="flex justify-end gap-2">
               <button onClick={() => confirmDuplicateAdd(false)} className={`px-3 py-2 rounded-md text-xs font-medium border ${theme === 'light' ? 'border-gray-300 hover:bg-gray-100' : 'border-[#444] hover:bg-[#2a2a2a]'}`}>Cancel</button>
               <button onClick={() => confirmDuplicateAdd(true)} className="px-3 py-2 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white">Continue Adding</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {ffmpegInstallPrompt && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/60 flex items-center justify-center p-4"
+          onClick={() => { if (!ffmpegInstallPrompt.installing) setFfmpegInstallPrompt(null); }}
+        >
+          <div
+            className={`w-full max-w-md rounded-xl border shadow-2xl p-5 ${theme === 'light' ? 'bg-white border-gray-300 text-gray-900' : 'bg-[#1c1c1c] border-[#3a3a3a] text-gray-100'}`}
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-2.5 pb-2 border-b border-black/10 dark:border-white/10">
+              <div className="flex items-center gap-2">
+                {isMac && !ffmpegInstallPrompt.installing && (
+                  <button
+                    type="button"
+                    onClick={() => setFfmpegInstallPrompt(null)}
+                    className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer mr-1 shrink-0 transition-opacity"
+                    title="Close"
+                  >
+                    <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                  </button>
+                )}
+                <h3 className="text-sm font-semibold">FFmpeg Required for WMA Import</h3>
+              </div>
+              {!isMac && !ffmpegInstallPrompt.installing && (
+                <button
+                  type="button"
+                  onClick={() => setFfmpegInstallPrompt(null)}
+                  className={`p-1 rounded transition-colors ${theme === 'light' ? 'hover:bg-gray-200 text-gray-500' : 'hover:bg-white/10 text-gray-400 hover:text-white'}`}
+                  title="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <p className={`text-xs leading-5 mb-3 ${theme === 'light' ? 'text-gray-600' : 'text-gray-400'}`}>
+              FFmpeg is required on {platformInfo.isMacOS ? 'macOS' : 'Linux'} to convert and import WMA files into M4A in ClassiTunes.
+            </p>
+            {ffmpegInstallPrompt.error && (
+              <p className="text-[11px] text-red-500 mb-3 whitespace-pre-wrap">{ffmpegInstallPrompt.error}</p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={ffmpegInstallPrompt.installing}
+                onClick={() => setFfmpegInstallPrompt(null)}
+                className={`px-3 py-2 rounded-md text-xs font-medium border ${theme === 'light' ? 'border-gray-300 hover:bg-gray-100' : 'border-[#444] hover:bg-[#2a2a2a]'} disabled:opacity-50`}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={ffmpegInstallPrompt.installing}
+                onClick={async () => {
+                  const { failedWmaPaths, targetPlaylistId } = ffmpegInstallPrompt;
+                  setFfmpegInstallPrompt(prev => prev ? { ...prev, installing: true, error: undefined } : null);
+                  const res = await installFfmpeg();
+                  if (res.success) {
+                    setFfmpegInstallPrompt(null);
+                    void handleImportFiles(failedWmaPaths, targetPlaylistId, true);
+                  } else {
+                    setFfmpegInstallPrompt(prev => prev ? { ...prev, installing: false, error: res.message } : null);
+                  }
+                }}
+                className="px-3 py-2 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
+              >
+                {ffmpegInstallPrompt.installing ? 'Installing FFmpeg...' : 'Install FFmpeg'}
+              </button>
             </div>
           </div>
         </div>

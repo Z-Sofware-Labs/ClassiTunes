@@ -1671,6 +1671,94 @@ fn scan_windows_music_directory(
 }
 
 #[tauri::command]
+async fn install_ffmpeg() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            for brew_bin in ["brew", "/opt/homebrew/bin/brew", "/usr/local/bin/brew"] {
+                if let Ok(out) = std::process::Command::new(brew_bin)
+                    .args(["install", "ffmpeg"])
+                    .output()
+                {
+                    if out.status.success() {
+                        return Ok("FFmpeg installed successfully via Homebrew.".to_string());
+                    }
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return Err(if stderr.is_empty() {
+                        "Homebrew failed to install FFmpeg.".to_string()
+                    } else {
+                        stderr
+                    });
+                }
+            }
+            Err("Homebrew was not found. Please install Homebrew from https://brew.sh and run: brew install ffmpeg".to_string())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let candidates: &[(&str, &[&str])] = &[
+                ("apt-get", &["apt-get", "install", "-y", "ffmpeg"]),
+                ("dnf", &["dnf", "install", "-y", "ffmpeg"]),
+                ("pacman", &["pacman", "-S", "--noconfirm", "ffmpeg"]),
+                ("zypper", &["zypper", "--non-interactive", "install", "ffmpeg"]),
+            ];
+            for (pm, args) in candidates {
+                let has_pm = std::process::Command::new("which")
+                    .arg(pm)
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                if has_pm {
+                    let out = std::process::Command::new("pkexec")
+                        .args(*args)
+                        .output()
+                        .map_err(|e| format!("Failed to launch pkexec: {e}"))?;
+                    if out.status.success() {
+                        return Ok(format!("FFmpeg installed successfully via {pm}."));
+                    }
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return Err(if stderr.is_empty() {
+                        format!("Installation via {pm} was cancelled or failed.")
+                    } else {
+                        stderr
+                    });
+                }
+            }
+            Err("No supported package manager (apt-get, dnf, pacman, zypper) was found. Please install ffmpeg manually.".to_string())
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Ok("Windows uses built-in Media Foundation for WMA conversion.".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("FFmpeg install task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn convert_wma_to_m4a(file_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = Path::new(&file_path);
+        if !src.exists() {
+            return Err(format!("Source WMA file not found: {file_path}"));
+        }
+        let dest = src.with_extension("m4a");
+        if dest.exists() && fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false) {
+            return Ok(dest.to_string_lossy().to_string());
+        }
+        let opts = transcoder::TranscodeOptions {
+            format: transcoder::TranscodeTargetFormat::Aac,
+            bitrate_kbps: 256,
+            downmix_mono: false,
+            downsample_44k: false,
+        };
+        transcoder::transcode_audio_file(src, &dest, &opts)?;
+        Ok(dest.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("WMA conversion task failed: {e}"))?
+}
+
+#[tauri::command]
 fn get_os() -> &'static str {
     #[cfg(target_os = "linux")]
     { "linux" }
@@ -2968,6 +3056,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_os,
+            convert_wma_to_m4a,
+            install_ffmpeg,
             get_audio_stream_port,
             read_music_metadata,
             read_music_metadata_batch,
