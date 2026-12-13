@@ -643,9 +643,23 @@ export class AudioEngine {
   private isNativeSupportedPath(fsPath: string | null | undefined): boolean {
     if (!fsPath) return false;
     const ext = fsPath.split('.').pop()?.toLowerCase() || '';
-    // Only route codecs enabled in Symphonia (Cargo.toml); skip .m4a/.aac/.mp4/.alac/.wma
-    // so they start instantly via HTML5 audio instead of waiting for Rust to fail.
-    return ext === 'mp3' || ext === 'flac' || ext === 'wav' || ext === 'ogg' || ext === 'oga' || ext === 'aiff' || ext === 'aif';
+    // Route all Symphonia-supported codecs (including AAC/ALAC in M4A/MP4) to the native Rust engine.
+    return (
+      ext === 'mp3' ||
+      ext === 'm4a' ||
+      ext === 'aac' ||
+      ext === 'mp4' ||
+      ext === 'alac' ||
+      ext === 'flac' ||
+      ext === 'wav' ||
+      ext === 'ogg' ||
+      ext === 'oga' ||
+      ext === 'aiff' ||
+      ext === 'aif' ||
+      ext === 'mkv' ||
+      ext === 'mka' ||
+      ext === 'webm'
+    );
   }
 
   public async playTrack(url: string, replayGainDb?: number, filePathHint?: string, trackInfo?: { sizeBytes?: number }): Promise<void> {

@@ -6,6 +6,7 @@ import {
   Volume2, Disc
 } from 'lucide-react';
 import { isTauri, pickTauriDirectory } from '../utils/tauriWindow';
+import { audioEngine } from '../services/audioEngine';
 import { audioDir } from '@tauri-apps/api/path';
 import { platformInfo } from '../utils/platform';
 import { 
@@ -194,6 +195,12 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
     onResetLibrary?.();
   };
 
+  const handleClose = () => {
+    // Revert any live Audio Gain preview back to saved settings if cancelled
+    audioEngine.setAudioGain(Boolean(settings.audioGainEnabled), settings.audioGainDb ?? 3);
+    onClose();
+  };
+
   const save = () => {
     onSave(draft);
     onClose();
@@ -210,7 +217,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-[70] bg-black/70 flex items-center justify-center p-4 animate-in fade-in duration-150"
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onMouseDown={(e) => { if (e.target === e.currentTarget) handleClose(); }}
     >
       <input
         ref={folderInputRef}
@@ -472,7 +479,11 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                     <input
                       type="checkbox"
                       checked={Boolean(draft.audioGainEnabled)}
-                      onChange={e => update('audioGainEnabled', e.target.checked)}
+                      onChange={e => {
+                        const checked = e.target.checked;
+                        update('audioGainEnabled', checked);
+                        audioEngine.setAudioGain(checked, draft.audioGainDb ?? 3);
+                      }}
                       className="accent-blue-600"
                     />
                     <span className="font-semibold text-xs">Audio Gain</span>
@@ -489,7 +500,11 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                       step="0.5"
                       disabled={!draft.audioGainEnabled}
                       value={draft.audioGainDb ?? 3}
-                      onChange={e => update('audioGainDb', Number(e.target.value))}
+                      onChange={e => {
+                        const val = Number(e.target.value);
+                        update('audioGainDb', val);
+                        audioEngine.setAudioGain(Boolean(draft.audioGainEnabled), val);
+                      }}
                       className="flex-1 accent-blue-600"
                     />
                     <span className="w-14 text-right font-mono font-semibold">+{draft.audioGainDb ?? 3} dB</span>

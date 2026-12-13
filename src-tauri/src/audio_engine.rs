@@ -210,6 +210,8 @@ struct DeckDecoder {
     resample_pos: f64,
     eof: bool,
     normalization_gain: f32,
+    has_replay_gain: bool,
+    rms_sq: f32,
 }
 
 impl DeckDecoder {
@@ -264,6 +266,7 @@ impl DeckDecoder {
             .make_audio_decoder(&audio_params, &dec_opts)
             .map_err(|e| format!("Unsupported audio codec: {e}"))?;
 
+        let has_replay_gain = replay_gain_db.map_or(false, |rg| rg.is_finite());
         let normalization_gain = if normalization_enabled {
             if let Some(rg) = replay_gain_db {
                 if rg.is_finite() {
@@ -294,6 +297,8 @@ impl DeckDecoder {
             resample_pos: 0.0,
             eof: false,
             normalization_gain,
+            has_replay_gain,
+            rms_sq: 0.01585, // ~(-18 dBFS)^2 initial seed
         };
 
         // Pre-decode deep buffer (at least ~0.5-1.0s of frames) to ensure smooth immediate start
@@ -573,6 +578,15 @@ impl EngineSharedState {
 
             if let Some(ref mut deck) = self.active_deck {
                 if let Some((al, ar)) = deck.next_frame(sr, speed) {
+                    if self.normalization_enabled && !deck.has_replay_gain {
+                        // Lightweight real-time RMS auto-leveler toward -18 dBFS (~0.1259 RMS)
+                        let energy = 0.5 * (al * al + ar * ar);
+                        if energy > 1e-6 {
+                            deck.rms_sq = deck.rms_sq * 0.99992 + energy * 0.00008;
+                            let target_gain = (0.1259 / deck.rms_sq.sqrt().max(0.01)).clamp(0.35, 2.5);
+                            deck.normalization_gain += (target_gain - deck.normalization_gain) * 0.0002;
+                        }
+                    }
                     let ag = deck.normalization_gain * fade_in_gain;
                     l_mix += al * ag;
                     r_mix += ar * ag;
