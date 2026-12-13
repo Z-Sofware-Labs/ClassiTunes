@@ -1052,11 +1052,16 @@ pub fn native_audio_seek(seconds: f64) -> Result<(), String> {
     if let Some(state_arc) = ENGINE_STATE.get() {
         if let Ok(mut guard) = state_arc.lock() {
             guard.crossfade = None;
-            if let Some(ref mut deck) = guard.active_deck {
+            let sought = if let Some(ref mut deck) = guard.active_deck {
                 deck.seek(seconds);
+                Some((deck.current_time_secs, deck.duration_secs))
+            } else {
+                None
+            };
+            if let Some((cur_t, dur_t)) = sought {
                 guard.ended_flag = false;
                 ATOMIC_ENDED.store(false, Ordering::Release);
-                publish_atomic_state(deck.current_time_secs, deck.duration_secs, guard.paused, false);
+                publish_atomic_state(cur_t, dur_t, guard.paused, false);
             }
         }
     }

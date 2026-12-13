@@ -1737,12 +1737,12 @@ async fn install_ffmpeg() -> Result<String, String> {
 #[tauri::command]
 async fn convert_wma_to_m4a(file_path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let src = Path::new(&file_path);
+        let src = std::path::Path::new(&file_path);
         if !src.exists() {
             return Err(format!("Source WMA file not found: {file_path}"));
         }
         let dest = src.with_extension("m4a");
-        if dest.exists() && fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false) {
+        if dest.exists() && std::fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false) {
             return Ok(dest.to_string_lossy().to_string());
         }
         let opts = transcoder::TranscodeOptions {
