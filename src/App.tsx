@@ -2373,6 +2373,105 @@ function hashString(str: string): string {
   const handleSaveTracks = async (updatedTracks: Array<Track & { artworkDataUrl?: string; artworkRemoved?: boolean }>) => {
     if (updatedTracks.length === 0) return;
 
+    const savedIds = new Set(updatedTracks.map(t => t.id));
+    // Detect if a single track's filePath was relocated via Browse...
+    const relocatedTrack = updatedTracks.length === 1 ? updatedTracks[0] : null;
+    const prevRelocatedTrack = relocatedTrack
+      ? mergedTracksRef.current.find(t => t.id === relocatedTrack.id)
+      : null;
+    const newlyLocatedPath =
+      relocatedTrack?.filePath && relocatedTrack.filePath !== prevRelocatedTrack?.filePath
+        ? relocatedTrack.filePath
+        : null;
+
+    setMissingTrackIds(prev => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of savedIds) {
+        if (next.delete(id)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+
+    // Classic iTunes auto-relocation: when a missing file is located, scan 2 levels up
+    // from its directory to automatically reconnect other missing tracks in the same library tree
+    if (isTauri() && newlyLocatedPath && missingTrackIdsRef.current.size > 0) {
+      const otherMissingIds = Array.from(missingTrackIdsRef.current).filter(id => !savedIds.has(id));
+      if (otherMissingIds.length > 0) {
+        void (async () => {
+          try {
+            const sep = newlyLocatedPath.includes('\\') ? '\\' : '/';
+            const parts = newlyLocatedPath.split(/[/\\]/).filter(Boolean);
+            // Strip filename + up to 2 parent folders, but never ascend to a bare drive/filesystem root (e.g. C:\ or /)
+            const isWinDrive = parts.length > 0 && /^[A-Za-z]:$/.test(parts[0]);
+            const minRootSegments = isWinDrive ? 2 : 1;
+            const folderParts = parts.slice(0, Math.max(0, parts.length - 1));
+            const targetLen = Math.max(minRootSegments, folderParts.length - 2);
+            const rootParts = folderParts.slice(0, Math.min(folderParts.length, targetLen));
+            let searchRoot = newlyLocatedPath.startsWith('/')
+              ? '/' + rootParts.join('/')
+              : rootParts.join(sep);
+            if (!searchRoot || searchRoot === '/' || /^[A-Za-z]:[\\/]?$/.test(searchRoot)) return;
+
+            const scannedPaths = await scanTauriDirectory(searchRoot);
+            if (!scannedPaths || scannedPaths.length === 0) return;
+
+            const byFileName = new Map<string, string[]>();
+            for (const p of scannedPaths) {
+              const base = p.split(/[/\\]/).pop()?.toLowerCase();
+              if (!base) continue;
+              const arr = byFileName.get(base);
+              if (arr) arr.push(p);
+              else byFileName.set(base, [p]);
+            }
+
+            const { convertFileSrc } = await import('@tauri-apps/api/core');
+            const missingSet = new Set(otherMissingIds);
+            const relocatedMap = new Map<string, { filePath: string; audioUrl: string }>();
+
+            for (const t of mergedTracksRef.current) {
+              if (!missingSet.has(t.id) || !t.filePath) continue;
+              const oldParts = t.filePath.split(/[/\\]/).filter(Boolean);
+              const base = oldParts[oldParts.length - 1]?.toLowerCase();
+              if (!base) continue;
+              const candidates = byFileName.get(base);
+              if (!candidates || candidates.length === 0) continue;
+
+              let bestMatch = candidates[0];
+              if (candidates.length > 1 && oldParts.length >= 2) {
+                const oldParent = oldParts[oldParts.length - 2].toLowerCase();
+                const parentMatch = candidates.find(c => {
+                  const cp = c.split(/[/\\]/).filter(Boolean);
+                  return cp.length >= 2 && cp[cp.length - 2].toLowerCase() === oldParent;
+                });
+                if (parentMatch) bestMatch = parentMatch;
+              }
+              relocatedMap.set(t.id, {
+                filePath: bestMatch,
+                audioUrl: convertFileSrc(bestMatch),
+              });
+            }
+
+            if (relocatedMap.size > 0) {
+              setTracks(prev =>
+                prev.map(t => {
+                  const found = relocatedMap.get(t.id);
+                  return found ? { ...t, filePath: found.filePath, audioUrl: found.audioUrl } : t;
+                })
+              );
+              setMissingTrackIds(prev => {
+                const next = new Set(prev);
+                for (const id of relocatedMap.keys()) next.delete(id);
+                return next;
+              });
+            }
+          } catch (err) {
+            console.warn('Auto-relocate missing tracks failed:', err);
+          }
+        })();
+      }
+    }
+
     const persistedTracks: Track[] = [];
 
     for (const updatedTrack of updatedTracks) {

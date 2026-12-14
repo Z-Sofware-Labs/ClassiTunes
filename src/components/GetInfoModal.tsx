@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { X, Info, Image as ImageIcon, FileText, Sparkles, RefreshCw, CheckCircle2, Music, Tag, Disc, AlertCircle, ChevronLeft, ChevronRight, ClipboardPaste, Copy, Upload, Trash2 } from 'lucide-react';
+import { X, Info, Image as ImageIcon, FileText, Sparkles, RefreshCw, CheckCircle2, Music, Tag, Disc, AlertCircle, ChevronLeft, ChevronRight, ClipboardPaste, Copy, Upload, Trash2, FolderOpen } from 'lucide-react';
 import { Track } from '../types';
 import { extractID3TagsFromTrack, ExtractedID3Tags } from '../services/metadataParser';
 import { platformInfo } from '../utils/platform';
@@ -103,6 +103,32 @@ export const GetInfoModal: React.FC<GetInfoModalProps> = ({
     return allSame ? first : '';
   }, [activeTracks]);
 
+  const [filePathInput, setFilePathInput] = useState<string>('');
+
+  const handleBrowseLocation = async () => {
+    if (!isTauri()) return;
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const selected = await open({
+        multiple: false,
+        defaultPath: filePathInput || singleTrack?.filePath || undefined,
+        filters: [
+          {
+            name: 'Audio Files',
+            extensions: ['mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'wma', 'aiff', 'alac', 'mp4'],
+          },
+        ],
+      });
+      if (selected && !Array.isArray(selected)) {
+        manuallyEditedRef.current.add('filePath');
+        setFilePathInput(selected);
+        setIsDirty(true);
+      }
+    } catch (e) {
+      console.error('Failed to browse for audio file:', e);
+    }
+  };
+
   const getCommonNumber = useCallback((getter: (t: Track) => number | undefined): string => {
     if (activeTracks.length === 0) return '';
     const first = getter(activeTracks[0]);
@@ -131,6 +157,7 @@ export const GetInfoModal: React.FC<GetInfoModalProps> = ({
     const ow = forceOverwrite;
     const edited = manuallyEditedRef.current;
     if (!edited.has('title') || ow) setTitle(targetTrack.title || '');
+    if (!edited.has('filePath') || ow) setFilePathInput(targetTrack.filePath || '');
     if (!edited.has('artist') || ow) setArtist(targetTrack.artist || '');
     if (!edited.has('albumArtist') || ow) setAlbumArtist(targetTrack.albumArtist || '');
     if (!edited.has('album') || ow) setAlbum(targetTrack.album || '');
@@ -360,8 +387,18 @@ export const GetInfoModal: React.FC<GetInfoModalProps> = ({
         }
       }
     } else if (singleTrack) {
+      const nextFilePath = filePathInput.trim() || singleTrack.filePath;
+      let nextAudioUrl = singleTrack.audioUrl;
+      if (nextFilePath && nextFilePath !== singleTrack.filePath && isTauri()) {
+        try {
+          const { convertFileSrc } = await import('@tauri-apps/api/core');
+          nextAudioUrl = convertFileSrc(nextFilePath);
+        } catch {}
+      }
       await onSaveTrack({
         ...singleTrack,
+        filePath: nextFilePath,
+        audioUrl: nextAudioUrl,
         title: title.trim(),
         artist: artist.trim(),
         albumArtist: albumArtist.trim(),
@@ -1375,11 +1412,28 @@ export const GetInfoModal: React.FC<GetInfoModalProps> = ({
                   </span>
                 </div>
 
-                {singleTrack?.filePath && (
+                {singleTrack && (
                   <div className="col-span-2 pt-2 border-t border-white/5">
-                    <span className={`font-bold block ${isLight ? 'text-gray-900' : 'text-gray-100'}`}>Location</span>
+                    <div className="flex items-center justify-between gap-2 mb-0.5">
+                      <span className={`font-bold ${isLight ? 'text-gray-900' : 'text-gray-100'}`}>Location</span>
+                      {isTauri() && (
+                        <button
+                          type="button"
+                          onClick={handleBrowseLocation}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-medium transition-colors cursor-pointer ${
+                            isLight
+                              ? 'bg-white border-gray-300 text-gray-700 hover:bg-gray-100'
+                              : 'bg-[#252525] border-[#3a3a3a] text-gray-200 hover:bg-[#333]'
+                          }`}
+                          title="Locate or change audio file"
+                        >
+                          <FolderOpen className="w-3 h-3" />
+                          <span>Browse...</span>
+                        </button>
+                      )}
+                    </div>
                     <span className={`break-all font-mono text-[10px] ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
-                      {singleTrack.filePath}
+                      {filePathInput || singleTrack.filePath || 'No file path'}
                     </span>
                   </div>
                 )}
