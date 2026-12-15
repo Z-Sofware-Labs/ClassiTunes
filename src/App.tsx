@@ -1255,9 +1255,13 @@ export default function App() {
     setSearchQuery('');
   }, []);
   const [selectedTrackIds, setSelectedTrackIds] = useState<string[]>([]);
-  const [missingTrackIds, setMissingTrackIds] = useState<Set<string>>(() => new Set());
-  const missingTrackIdsRef = useRef<Set<string>>(missingTrackIds);
-  missingTrackIdsRef.current = missingTrackIds;
+  const [missingTrackIdsByView, setMissingTrackIdsByView] = useState<Record<string, Set<string>>>({});
+  const missingTrackIdsByViewRef = useRef<Record<string, Set<string>>>(missingTrackIdsByView);
+  missingTrackIdsByViewRef.current = missingTrackIdsByView;
+  const activeMissingTrackIds = useMemo(
+    () => missingTrackIdsByView[selectedPlaylistId] || new Set<string>(),
+    [missingTrackIdsByView, selectedPlaylistId]
+  );
   const [albumPlayQueue, setAlbumPlayQueue] = useState<Track[] | null>(null);
   const [activeQueue, setActiveQueue] = useState<Track[] | null>(null);
 
@@ -1543,20 +1547,22 @@ export default function App() {
   }, [mergedTracks]);
 
   const playTrack = useCallback((track: Track, queue?: Track[]) => {
-    if (missingTrackIdsRef.current.has(track.id)) {
+    const viewKey = selectedPlaylistIdRef.current;
+    const currentViewMissing = missingTrackIdsByViewRef.current[viewKey];
+    if (currentViewMissing?.has(track.id)) {
       const pool = (queue && queue.length > 0) ? queue : activePlaybackPoolRef.current;
       const startIdx = pool.findIndex(t => t.id === track.id);
       let nextPlayable: Track | undefined;
       if (startIdx !== -1) {
         for (let offset = 1; offset < pool.length; offset++) {
           const candidate = pool[(startIdx + offset) % pool.length];
-          if (!missingTrackIdsRef.current.has(candidate.id)) {
+          if (!currentViewMissing.has(candidate.id)) {
             nextPlayable = candidate;
             break;
           }
         }
       } else {
-        nextPlayable = pool.find(t => !missingTrackIdsRef.current.has(t.id));
+        nextPlayable = pool.find(t => !currentViewMissing.has(t.id));
       }
       if (!nextPlayable) return;
       track = nextPlayable;
@@ -1589,19 +1595,22 @@ export default function App() {
       if (isTauri() && track.filePath) {
         batchStatFiles([track.filePath]).then((stats) => {
           if (stats.length > 0 && !stats[0].exists) {
-            setMissingTrackIds(prev => {
-              if (prev.has(track.id)) return prev;
-              const next = new Set(prev);
-              next.add(track.id);
-              return next;
+            const activeViewKey = selectedPlaylistIdRef.current;
+            setMissingTrackIdsByView(prev => {
+              const existing = prev[activeViewKey];
+              if (existing?.has(track.id)) return prev;
+              const nextSet = new Set(existing || []);
+              nextSet.add(track.id);
+              return { ...prev, [activeViewKey]: nextSet };
             });
             // Skip to the next playable track in the pool
             const pool = (queue && queue.length > 0) ? queue : activePlaybackPoolRef.current;
             const startIdx = pool.findIndex(t => t.id === track.id);
+            const viewMissing = missingTrackIdsByViewRef.current[activeViewKey];
             if (startIdx !== -1) {
               for (let offset = 1; offset < pool.length; offset++) {
                 const candidate = pool[(startIdx + offset) % pool.length];
-                if (candidate.id !== track.id && !missingTrackIdsRef.current.has(candidate.id)) {
+                if (candidate.id !== track.id && !viewMissing?.has(candidate.id)) {
                   playTrackRef.current(candidate, queue);
                   return;
                 }
@@ -2384,19 +2393,37 @@ function hashString(str: string): string {
         ? relocatedTrack.filePath
         : null;
 
-    setMissingTrackIds(prev => {
+    const activeViewKey = selectedPlaylistIdRef.current;
+    const activePlForRelocate = playlistsRef.current.find(p => p.id === activeViewKey);
+    const isViewingPlaylist = Boolean(
+      activePlForRelocate && (!activePlForRelocate.systemType || activePlForRelocate.systemType === 'user')
+    );
+
+    setMissingTrackIdsByView(prev => {
+      const existing = prev[activeViewKey];
+      if (!existing) return prev;
       let changed = false;
-      const next = new Set(prev);
+      const nextSet = new Set(existing);
       for (const id of savedIds) {
-        if (next.delete(id)) changed = true;
+        if (nextSet.delete(id)) changed = true;
       }
-      return changed ? next : prev;
+      return changed ? { ...prev, [activeViewKey]: nextSet } : prev;
     });
 
-    // Classic iTunes auto-relocation: when a missing file is located, scan 2 levels up
-    // from its directory to automatically reconnect other missing tracks in the same library tree
-    if (isTauri() && newlyLocatedPath && missingTrackIdsRef.current.size > 0) {
-      const otherMissingIds = Array.from(missingTrackIdsRef.current).filter(id => !savedIds.has(id));
+    // Classic iTunes auto-relocation: scoped to the active playlist when viewing a playlist,
+    // or the entire library when viewing the Library
+    const viewMissingSet = missingTrackIdsByViewRef.current[activeViewKey];
+    if (isTauri() && newlyLocatedPath && viewMissingSet && viewMissingSet.size > 0) {
+      const playlistScopeIds = isViewingPlaylist && activePlForRelocate
+        ? new Set(
+            activePlForRelocate.isSmart
+              ? evaluateSmartPlaylist(activePlForRelocate, mergedTracksRef.current).map(t => t.id)
+              : activePlForRelocate.trackIds
+          )
+        : null;
+      const otherMissingIds = Array.from(viewMissingSet).filter(
+        id => !savedIds.has(id) && (!playlistScopeIds || playlistScopeIds.has(id))
+      );
       if (otherMissingIds.length > 0) {
         void (async () => {
           try {
@@ -2459,10 +2486,12 @@ function hashString(str: string): string {
                   return found ? { ...t, filePath: found.filePath, audioUrl: found.audioUrl } : t;
                 })
               );
-              setMissingTrackIds(prev => {
-                const next = new Set(prev);
-                for (const id of relocatedMap.keys()) next.delete(id);
-                return next;
+              setMissingTrackIdsByView(prev => {
+                const existing = prev[activeViewKey];
+                if (!existing) return prev;
+                const nextSet = new Set(existing);
+                for (const id of relocatedMap.keys()) nextSet.delete(id);
+                return { ...prev, [activeViewKey]: nextSet };
               });
             }
           } catch (err) {
@@ -4205,7 +4234,7 @@ function hashString(str: string): string {
                   onStartImporting={handleStartImporting}
                   theme={theme}
                   selectedTrackIds={selectedTrackIds}
-                  missingTrackIds={missingTrackIds}
+                  missingTrackIds={activeMissingTrackIds}
                   onSelectionChange={handleSelectionChange}
                   searchQuery={searchQuery}
                   onClearSearch={handleClearSearch}
