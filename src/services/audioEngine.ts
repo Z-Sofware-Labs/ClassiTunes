@@ -379,7 +379,8 @@ export class AudioEngine {
     // with local protocol CORS, which is why the bug only manifests on Linux.
     audio.preload = 'auto';
     audio.playbackRate = this.currentPlaybackRate;
-    (audio as any).preservesPitch = true;
+    (audio as any).preservesPitch = false;
+    (audio as any).webkitPreservesPitch = false;
 
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 256;
@@ -744,7 +745,8 @@ export class AudioEngine {
     let finalUrl = resolvedUrl;
     try {
       deck.audio.playbackRate = this.currentPlaybackRate;
-      (deck.audio as any).preservesPitch = true;
+      (deck.audio as any).preservesPitch = false;
+      (deck.audio as any).webkitPreservesPitch = false;
       await deck.audio.play();
       if (playGen !== this.playGeneration) return;
       if ((import.meta as any).env?.DEV) {
@@ -990,7 +992,8 @@ export class AudioEngine {
     this.decks.forEach(deck => {
       if (deck?.audio) {
         deck.audio.playbackRate = clamped;
-        (deck.audio as any).preservesPitch = true;
+        (deck.audio as any).preservesPitch = false;
+        (deck.audio as any).webkitPreservesPitch = false;
       }
     });
     if (this.isTauriEnv()) {
