@@ -3,7 +3,7 @@ import { X, Info, Image as ImageIcon, FileText, Sparkles, RefreshCw, CheckCircle
 import { Track } from '../types';
 import { extractID3TagsFromTrack, ExtractedID3Tags } from '../services/metadataParser';
 import { platformInfo } from '../utils/platform';
-import { isTauri } from '../utils/tauriWindow';
+import { isTauri, readTauriMusicMetadata, resolveNativeCoverUrlSync } from '../utils/tauriWindow';
 
 type EditableTrack = Track & { artworkDataUrl?: string; artworkRemoved?: boolean };
 
@@ -123,6 +123,27 @@ export const GetInfoModal: React.FC<GetInfoModalProps> = ({
         manuallyEditedRef.current.add('filePath');
         setFilePathInput(selected);
         setIsDirty(true);
+        // Read real tags & album cover from the newly located file
+        try {
+          const meta = await readTauriMusicMetadata(selected);
+          if (meta) {
+            if (meta.title?.trim() && (!title.trim() || title === 'Unknown Title')) setTitle(meta.title.trim());
+            if (meta.artist?.trim() && (!artist.trim() || artist === 'Unknown Artist')) setArtist(meta.artist.trim());
+            if (meta.albumArtist?.trim() && !albumArtist.trim()) setAlbumArtist(meta.albumArtist.trim());
+            if (meta.album?.trim() && (!album.trim() || album === 'Unknown Album')) setAlbum(meta.album.trim());
+            if (meta.genre?.trim() && (!genre.trim() || genre === 'Unknown')) setGenre(meta.genre.trim());
+            if (meta.year && !year) setYear(String(meta.year));
+            if (meta.trackNumber && !trackNumber) setTrackNumber(String(meta.trackNumber));
+            if (meta.coverUrl && !customCoverUrl) {
+              const resolved = resolveNativeCoverUrlSync(meta.coverUrl) || meta.coverUrl;
+              setCustomCoverUrl(resolved);
+              setArtworkChanged(true);
+              setArtworkRemoved(false);
+            }
+          }
+        } catch (metaErr) {
+          console.warn('Could not read metadata from located file:', metaErr);
+        }
       }
     } catch (e) {
       console.error('Failed to browse for audio file:', e);

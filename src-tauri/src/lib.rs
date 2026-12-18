@@ -2908,20 +2908,36 @@ fn start_windows_track_drag(app: tauri::AppHandle, window: tauri::WebviewWindow,
 #[tauri::command]
 async fn delete_files_batch(file_paths: Vec<String>) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        use rayon::prelude::*;
-        let deleted_count = file_paths
-            .into_par_iter()
-            .filter(|fp| {
-                let resolved = crate::mp3_device::resolve_device_or_local_file_path(fp)
-                    .unwrap_or_else(|_| fp.clone());
-                let path = std::path::Path::new(&resolved);
+        let existing_paths: Vec<std::path::PathBuf> = file_paths
+            .into_iter()
+            .filter_map(|fp| {
+                let resolved = crate::mp3_device::resolve_device_or_local_file_path(&fp)
+                    .unwrap_or(fp);
+                let path = std::path::PathBuf::from(resolved);
                 if path.is_file() {
-                    std::fs::remove_file(path).is_ok()
+                    Some(path)
                 } else {
-                    false
+                    None
                 }
             })
-            .count();
+            .collect();
+
+        if existing_paths.is_empty() {
+            return Ok(0);
+        }
+
+        // Move files to the OS Recycle Bin / Trash first
+        if trash::delete_all(&existing_paths).is_ok() {
+            return Ok(existing_paths.len());
+        }
+
+        // Per-file fallback: try Trash individually, then permanent remove only if Trash isn't supported (e.g. removable/network drive)
+        let mut deleted_count = 0usize;
+        for path in &existing_paths {
+            if trash::delete(path).is_ok() || std::fs::remove_file(path).is_ok() {
+                deleted_count += 1;
+            }
+        }
         Ok(deleted_count)
     })
     .await

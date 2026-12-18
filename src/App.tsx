@@ -483,6 +483,66 @@ export default function App() {
     setImportProgress(prev => prev ? { ...prev, statusText: 'Cancelling...' } : null);
   };
 
+  // Helper to enrich newly added or relocated tracks with real ID3/MP4 tags & album cover from disk
+  const enrichTracksFromDisk = useCallback(async (targetTracks: Track[]) => {
+    if (!isTauri() || targetTracks.length === 0) return;
+    const withPaths = targetTracks.filter(t => Boolean(t.filePath));
+    if (withPaths.length === 0) return;
+
+    try {
+      const { convertFileSrc } = await import('@tauri-apps/api/core');
+      const updates = new Map<string, Partial<Track>>();
+      const CHUNK = 40;
+      for (let i = 0; i < withPaths.length; i += CHUNK) {
+        const slice = withPaths.slice(i, i + CHUNK);
+        const batchMeta = await readTauriMusicMetadataBatch(slice.map(t => t.filePath!));
+        for (const t of slice) {
+          const meta = batchMeta[t.filePath!];
+          if (!meta) continue;
+          const resolvedCover = meta.coverUrl
+            ? (resolveNativeCoverUrlSync(meta.coverUrl) || meta.coverUrl)
+            : t.coverUrl;
+          if (resolvedCover) {
+            setCachedArtwork(t.id, resolvedCover);
+            const albumName = (meta.album || t.album || '').trim().toLowerCase();
+            if (albumName && albumName !== 'unknown album') {
+              setCachedArtwork(albumName, resolvedCover);
+            }
+          }
+          updates.set(t.id, {
+            title: meta.title?.trim() || t.title,
+            artist: meta.artist?.trim() || t.artist,
+            albumArtist: meta.albumArtist?.trim() || t.albumArtist,
+            album: meta.album?.trim() || t.album,
+            genre: meta.genre?.trim() || t.genre,
+            year: meta.year ?? t.year,
+            trackNumber: meta.trackNumber ?? t.trackNumber,
+            trackTotal: meta.trackTotal ?? t.trackTotal,
+            discNumber: meta.discNumber ?? t.discNumber,
+            discTotal: meta.discTotal ?? t.discTotal,
+            duration: meta.duration ? Math.round(meta.duration * 100) / 100 : t.duration,
+            bitrate: meta.bitrate ?? t.bitrate,
+            sampleRate: meta.sampleRate ?? t.sampleRate,
+            format: meta.format || t.format,
+            sizeBytes: meta.sizeBytes ?? t.sizeBytes,
+            replayGainDb: meta.replayGainDb ?? t.replayGainDb,
+            coverUrl: resolvedCover,
+            audioUrl: convertFileSrc(t.filePath!),
+          });
+        }
+      }
+
+      if (updates.size > 0) {
+        setTracks(prev => prev.map(t => {
+          const patch = updates.get(t.id);
+          return patch ? { ...t, ...patch } : t;
+        }));
+      }
+    } catch (err) {
+      console.warn('Failed to enrich tracks from disk:', err);
+    }
+  }, []);
+
   const handleDropTracksToDevice = async (trackIds: string[], dev: Mp3Device, skipDuplicateCheck = false) => {
     // Keep user on the library view without switching the main view to the device
     activeSyncDeviceRef.current = dev;
@@ -666,11 +726,20 @@ export default function App() {
                   }
                   const createdPlaylists: Playlist[] = [];
                   const newlyAddedTracks: Track[] = [];
+                  const usedNames = new Set(playlistsRef.current.map(p => p.name.toLowerCase()));
                   for (const m3uPath of m3uPaths) {
                     const content = await readTextFile(m3uPath);
+                    const lastSep = Math.max(m3uPath.lastIndexOf('/'), m3uPath.lastIndexOf('\\'));
+                    const baseDir = lastSep > 0 ? m3uPath.slice(0, lastSep) : undefined;
                     const rawName = m3uPath.split(/[/\\]/).pop() || 'Imported Playlist';
-                    const name = rawName.replace(/\.(m3u8|m3u)$/i, '').trim() || 'Imported Playlist';
-                    const entries = parseM3uEntries(content);
+                    const baseName = rawName.replace(/\.(m3u8|m3u)$/i, '').trim() || 'Imported Playlist';
+                    let name = baseName;
+                    let suffix = 2;
+                    while (usedNames.has(name.toLowerCase())) {
+                      name = `${baseName} (${suffix++})`;
+                    }
+                    usedNames.add(name.toLowerCase());
+                    const entries = parseM3uEntries(content, baseDir);
                     const matchedIds: string[] = [];
                     const seen = new Set<string>();
                     for (let idx = 0; idx < entries.length; idx++) {
@@ -709,6 +778,7 @@ export default function App() {
                   }
                   if (newlyAddedTracks.length > 0) {
                     setTracks(prev => [...prev, ...newlyAddedTracks]);
+                    void enrichTracksFromDisk(newlyAddedTracks);
                   }
                   if (createdPlaylists.length > 0) {
                     setPlaylists(prev => [...prev, ...createdPlaylists]);
@@ -2480,10 +2550,14 @@ function hashString(str: string): string {
             }
 
             if (relocatedMap.size > 0) {
+              const relocatedTracksToEnrich: Track[] = [];
               setTracks(prev =>
                 prev.map(t => {
                   const found = relocatedMap.get(t.id);
-                  return found ? { ...t, filePath: found.filePath, audioUrl: found.audioUrl } : t;
+                  if (!found) return t;
+                  const updated = { ...t, filePath: found.filePath, audioUrl: found.audioUrl };
+                  relocatedTracksToEnrich.push(updated);
+                  return updated;
                 })
               );
               setMissingTrackIdsByView(prev => {
@@ -2493,6 +2567,9 @@ function hashString(str: string): string {
                 for (const id of relocatedMap.keys()) nextSet.delete(id);
                 return { ...prev, [activeViewKey]: nextSet };
               });
+              if (relocatedTracksToEnrich.length > 0) {
+                void enrichTracksFromDisk(relocatedTracksToEnrich);
+              }
             }
           } catch (err) {
             console.warn('Auto-relocate missing tracks failed:', err);
@@ -3021,11 +3098,29 @@ function hashString(str: string): string {
   };
 
   const handleExportPlaylistM3u = useCallback(async (pl: Playlist) => {
-    const plTracks = pl.isSmart
+    const viewMissing = missingTrackIdsByViewRef.current[pl.id];
+    let plTracks = pl.isSmart
       ? evaluateSmartPlaylist(pl, mergedTracksRef.current)
       : pl.trackIds
           .map(id => mergedTracksRef.current.find(t => t.id === id))
           .filter((t): t is Track => Boolean(t));
+    if (viewMissing && viewMissing.size > 0) {
+      plTracks = plTracks.filter(t => !viewMissing.has(t.id));
+    }
+    if (isTauri() && plTracks.length > 0) {
+      const paths = plTracks.map(t => t.filePath).filter((p): p is string => Boolean(p));
+      if (paths.length > 0) {
+        try {
+          const stats = await batchStatFiles(paths);
+          const existingPaths = new Set(
+            stats.filter(s => s.exists).map(s => s.path.replace(/\\/g, '/').toLowerCase())
+          );
+          plTracks = plTracks.filter(
+            t => t.filePath && existingPaths.has(t.filePath.replace(/\\/g, '/').toLowerCase())
+          );
+        } catch {}
+      }
+    }
     await exportPlaylistToM3u(pl.name, plTracks);
   }, []);
 
@@ -3071,10 +3166,17 @@ function hashString(str: string): string {
       }
       if (newlyAddedTracks.length > 0) {
         setTracks(prev => [...prev, ...newlyAddedTracks]);
+        void enrichTracksFromDisk(newlyAddedTracks);
+      }
+      const usedNames = new Set(playlistsRef.current.map(p => p.name.toLowerCase()));
+      let uniqueName = result.name;
+      let suffix = 2;
+      while (usedNames.has(uniqueName.toLowerCase())) {
+        uniqueName = `${result.name} (${suffix++})`;
       }
       const newPl: Playlist = {
         id: `pl_${Date.now()}`,
-        name: result.name,
+        name: uniqueName,
         systemType: 'user',
         trackIds: matchedIds,
       };

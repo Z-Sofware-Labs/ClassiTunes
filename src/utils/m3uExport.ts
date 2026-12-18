@@ -79,7 +79,41 @@ export interface M3uEntry {
   duration?: number;
 }
 
-export function parseM3uEntries(content: string): M3uEntry[] {
+function resolveM3uEntryPath(rawPath: string, baseDir?: string): string {
+  let p = rawPath.trim();
+  if (/^file:\/\//i.test(p)) {
+    p = p.replace(/^file:\/\//i, '');
+    try {
+      p = decodeURIComponent(p);
+    } catch {}
+    // Windows file:///C:/... becomes /C:/... -> strip leading slash
+    if (/^\/[A-Za-z]:[\\/]/.test(p)) {
+      p = p.slice(1);
+    }
+  }
+
+  const isAbsolute = /^([A-Za-z]:[\\/]|\/|\\\\)/.test(p);
+  if (!isAbsolute && baseDir) {
+    const sep = baseDir.includes('\\') ? '\\' : '/';
+    const baseParts = baseDir.replace(/[\\/]+$/, '').split(/[/\\]/).filter(Boolean);
+    const relParts = p.split(/[/\\]/).filter(Boolean);
+    const combined = [...baseParts];
+    for (const seg of relParts) {
+      if (seg === '.') continue;
+      if (seg === '..') {
+        if (combined.length > (baseDir.match(/^[A-Za-z]:/) ? 1 : 0)) {
+          combined.pop();
+        }
+      } else {
+        combined.push(seg);
+      }
+    }
+    p = baseDir.startsWith('/') ? '/' + combined.join('/') : combined.join(sep);
+  }
+  return p;
+}
+
+export function parseM3uEntries(content: string, baseDir?: string): M3uEntry[] {
   const entries: M3uEntry[] = [];
   let pendingMeta: { title?: string; artist?: string; duration?: number } | null = null;
 
@@ -112,7 +146,7 @@ export function parseM3uEntries(content: string): M3uEntry[] {
     }
     if (line.startsWith('#')) continue;
     entries.push({
-      path: line,
+      path: resolveM3uEntryPath(line, baseDir),
       title: pendingMeta?.title,
       artist: pendingMeta?.artist,
       duration: pendingMeta?.duration,
@@ -122,8 +156,8 @@ export function parseM3uEntries(content: string): M3uEntry[] {
   return entries;
 }
 
-export function parseM3uPaths(content: string): string[] {
-  return parseM3uEntries(content).map(e => e.path);
+export function parseM3uPaths(content: string, baseDir?: string): string[] {
+  return parseM3uEntries(content, baseDir).map(e => e.path);
 }
 
 export async function pickAndReadM3uFile(): Promise<{ name: string; entries: M3uEntry[] } | null> {
@@ -136,9 +170,11 @@ export async function pickAndReadM3uFile(): Promise<{ name: string; entries: M3u
     });
     if (!selected || Array.isArray(selected)) return null;
     const content = await readTextFile(selected);
+    const lastSep = Math.max(selected.lastIndexOf('/'), selected.lastIndexOf('\\'));
+    const baseDir = lastSep > 0 ? selected.slice(0, lastSep) : undefined;
     const fileName = selected.split(/[/\\]/).pop() || 'Imported Playlist';
     const name = fileName.replace(/\.(m3u8|m3u)$/i, '').trim() || 'Imported Playlist';
-    return { name, entries: parseM3uEntries(content) };
+    return { name, entries: parseM3uEntries(content, baseDir) };
   }
 
   return new Promise((resolve) => {

@@ -1005,12 +1005,19 @@ export async function relocateTauriMusicFile(
 export async function deleteTauriFile(filePath: string): Promise<boolean> {
   if (!filePath || !isTauri()) return false;
   try {
-    const { remove } = await import('@tauri-apps/plugin-fs');
-    await remove(filePath);
-    return true;
+    const { invoke } = await import('@tauri-apps/api/core');
+    const deleted = await invoke<number>('delete_files_batch', { filePaths: [filePath] });
+    return deleted > 0;
   } catch (error) {
-    console.error('Could not delete physical music file:', error);
-    return false;
+    console.warn('Trash delete failed, falling back to direct remove:', error);
+    try {
+      const { remove } = await import('@tauri-apps/plugin-fs');
+      await remove(filePath);
+      return true;
+    } catch (fallbackErr) {
+      console.error('Could not delete physical music file:', fallbackErr);
+      return false;
+    }
   }
 }
 
