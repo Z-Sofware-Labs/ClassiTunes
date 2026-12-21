@@ -92,7 +92,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     const unsubTime = audioEngine.onTimeUpdate(() => {
       if (!isDraggingSeek) {
         const next = audioEngine.getCurrentTime();
-        setCurrentTime(prev => (Math.abs(next - prev) >= 0.15 ? next : prev));
+        setCurrentTime(prev => (next === 0 || next < prev || Math.abs(next - prev) >= 0.45 ? next : prev));
       }
     });
 

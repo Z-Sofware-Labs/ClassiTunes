@@ -92,6 +92,15 @@ export class AudioEngine {
 
   private seekGeneration = 0;
   private ignorePollUntilMs = 0;
+  private cachedInvoke: (<T>(cmd: string, args?: Record<string, unknown>) => Promise<T>) | null = null;
+
+  private async getInvoke() {
+    if (!this.cachedInvoke) {
+      const mod = await import('@tauri-apps/api/core');
+      this.cachedInvoke = mod.invoke;
+    }
+    return this.cachedInvoke;
+  }
 
   private startNativePolling(): void {
     if (this.nativePollTimer !== null) return;
@@ -102,7 +111,7 @@ export class AudioEngine {
       inFlight = true;
       const pollGen = this.seekGeneration;
       try {
-        const { invoke } = await import('@tauri-apps/api/core');
+        const invoke = await this.getInvoke();
         const state = await invoke<NativePlaybackState>('native_audio_get_state');
         // Discard stale poll results that were in-flight before a seek completed
         if (pollGen !== this.seekGeneration || performance.now() < this.ignorePollUntilMs) {

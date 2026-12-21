@@ -162,6 +162,7 @@ pub struct EqChain {
     filters: [BiquadFilter; 10],
     gains_db: [f32; 10],
     sample_rate: f32,
+    is_flat: bool,
 }
 
 impl EqChain {
@@ -170,6 +171,7 @@ impl EqChain {
             filters: [BiquadFilter::bypass(); 10],
             gains_db: [0.0; 10],
             sample_rate,
+            is_flat: true,
         };
         chain.recompute();
         chain
@@ -190,6 +192,7 @@ impl EqChain {
     }
 
     fn recompute(&mut self) {
+        self.is_flat = self.gains_db.iter().all(|g| g.abs() < 0.01);
         for (i, &freq) in EQ_FREQUENCIES.iter().enumerate() {
             let kind = if i == 0 {
                 FilterKind::LowShelf
@@ -204,6 +207,9 @@ impl EqChain {
 
     #[inline]
     pub fn process_stereo(&mut self, mut l: f32, mut r: f32) -> (f32, f32) {
+        if self.is_flat {
+            return (l, r);
+        }
         for f in &mut self.filters {
             let (nl, nr) = f.process_stereo(l, r);
             l = nl;

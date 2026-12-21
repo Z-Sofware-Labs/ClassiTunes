@@ -28,7 +28,7 @@ export const MarqueeText: React.FC<MarqueeTextProps> = ({ text, children, classN
       ro.observe(containerRef.current);
       return () => ro.disconnect();
     }
-  }, [text, children]);
+  }, [text]);
 
   return (
     <div className={`overflow-hidden whitespace-nowrap leading-none py-[1px] ${className}`} style={style} ref={containerRef}>
