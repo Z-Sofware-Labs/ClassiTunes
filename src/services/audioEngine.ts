@@ -950,6 +950,33 @@ export class AudioEngine {
     });
   }
 
+  /**
+   * Stops playback and awaits Rust's `native_audio_stop` so any open file
+   * handle held by `DeckDecoder` is completely closed before the file is
+   * rewritten or relocated on disk (e.g. when saving ID3/MP4 metadata).
+   */
+  public async stopAndWait(): Promise<void> {
+    this.stopNativePolling();
+    this.nativeState.paused = true;
+    this.nativeState.currentTime = 0;
+    this.decks.forEach(deck => {
+      if (deck?.audio) {
+        deck.audio.pause();
+        deck.audio.currentTime = 0;
+        deck.audio.src = '';
+        deck.audio.load();
+      }
+    });
+    if (this.isTauriEnv()) {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('native_audio_stop');
+      } catch {
+        // Ignore if native engine was not initialized
+      }
+    }
+  }
+
   public resume(): void {
     if (this.usingNativeBackend && this.isTauriEnv()) {
       this.nativeState.paused = false;

@@ -2584,7 +2584,24 @@ function hashString(str: string): string {
       const { artworkDataUrl, artworkRemoved, ...cleanTrack } = updatedTrack;
 
       if (isTauri() && cleanTrack.filePath && /\.(mp3|aac|m4a|m4b|m4p|m4r|mp4)$/i.test(cleanTrack.filePath)) {
+        const isCurrentlyLoadedTrack = Boolean(
+          currentTrack && (
+            currentTrack.id === cleanTrack.id ||
+            (currentTrack.filePath && currentTrack.filePath.toLowerCase() === cleanTrack.filePath.toLowerCase())
+          )
+        );
+        const resumeTime = isCurrentlyLoadedTrack ? audioEngine.getCurrentTime() : 0;
+        const wasPlaying = isCurrentlyLoadedTrack ? !audioEngine.isPaused() : false;
+        let persistedFilePath = cleanTrack.filePath;
+        let persistedAudioUrl = cleanTrack.audioUrl;
+
         try {
+          // Release any open Rust/HTML5 file handle on this track before rewriting
+          // ID3/MP4 tags (which can shift MP4 `moov`/`mdat` offsets or relocate the file).
+          if (isCurrentlyLoadedTrack) {
+            await audioEngine.stopAndWait();
+          }
+
           await writeTauriMusicMetadata(cleanTrack.filePath, {
             title: updatedTrack.title ?? '',
             artist: updatedTrack.artist ?? '',
@@ -2627,9 +2644,6 @@ function hashString(str: string): string {
             }
           }
 
-          let persistedFilePath = cleanTrack.filePath;
-          let persistedAudioUrl = cleanTrack.audioUrl;
-
           // When the library organizer is enabled, metadata changes can change
           // the Artist/Album/Title used by the on-disk organization. Relocate
           // the already-managed file after the metadata write succeeds, then
@@ -2670,6 +2684,25 @@ function hashString(str: string): string {
         } catch (error) {
           console.error('Failed to write edited music metadata for track:', cleanTrack.filePath, error);
           persistedTracks.push(cleanTrack);
+        } finally {
+          if (isCurrentlyLoadedTrack) {
+            try {
+              await audioEngine.playTrack(
+                persistedAudioUrl || '',
+                cleanTrack.replayGainDb,
+                persistedFilePath,
+                { sizeBytes: cleanTrack.sizeBytes },
+              );
+              if (resumeTime > 0.1) {
+                audioEngine.seek(resumeTime);
+              }
+              if (!wasPlaying) {
+                audioEngine.pause();
+              }
+            } catch (reloadErr) {
+              console.warn('Failed to reload active track after metadata save:', reloadErr);
+            }
+          }
         }
       } else {
         // Browser mode

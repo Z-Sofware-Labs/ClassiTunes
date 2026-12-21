@@ -386,6 +386,7 @@ impl DeckDecoder {
     }
 
     fn refill_fifo(&mut self, min_frames: usize) -> Result<(), String> {
+        let mut consecutive_decode_errors: u32 = 0;
         while self.fifo.len() < min_frames && !self.eof {
             match self.format.next_packet() {
                 Ok(Some(packet)) => {
@@ -406,6 +407,7 @@ impl DeckDecoder {
 
                     match self.decoder.decode(&packet) {
                         Ok(decoded) => {
+                            consecutive_decode_errors = 0;
                             let frames = decoded.frames();
                             let planes = decoded.num_planes();
                             if frames == 0 || planes == 0 {
@@ -427,6 +429,11 @@ impl DeckDecoder {
                             }
                         }
                         Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::IoError(_)) => {
+                            consecutive_decode_errors += 1;
+                            if consecutive_decode_errors >= 32 {
+                                self.eof = true;
+                                break;
+                            }
                             continue;
                         }
                         Err(SymphoniaError::ResetRequired) => {
