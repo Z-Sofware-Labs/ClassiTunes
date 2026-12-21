@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, useDeferredValue, Suspense, lazy } from 'react';
 import { flushSync } from 'react-dom';
 import { Track, Album, Playlist, ViewMode, AppSettings, ThemePreference, OptionsTab, DEFAULT_APP_SETTINGS, AlbumSortField } from './types';
 import { INITIAL_TRACKS, INITIAL_PLAYLISTS } from './data/demoTracks';
@@ -54,27 +54,39 @@ export default function App() {
   // Playback-volatile metadata (playCount, lastPlayed, coverUrl, audioUrl).
   // Stored separately so mutations during playback do NOT invalidate filteredTracks / albums.
   const [playbackMeta, setPlaybackMeta] = useState<Map<string, Partial<Track>>>(() => new Map());
+  // Tracks which IDs in playbackMeta actually changed since last flush so playing 1 song
+  // only writes 1 row to SQLite instead of re-writing every previously-played track.
+  const dirtyPlaybackMetaIdsRef = useRef<Set<string>>(new Set());
 
   // Stable reference to the full library track list
   const mergedTracks = tracks;
 
+  // Per-Track WeakMap cache so single-track edits (e.g. rating or title change) only
+  // re-normalize the changed Track object(s) instead of re-normalizing the entire library.
+  const searchIndexCacheRef = useRef<WeakMap<Track, string>>(new WeakMap());
+
   // In-memory normalized search key cache: maps track.id -> normalized search string (lowercased, diacritics/macrons stripped)
   // Precomputed so large library typing does not allocate or lowercase 4 strings * 10,000 tracks per keystroke.
   const searchIndexMap = useMemo(() => {
+    const cache = searchIndexCacheRef.current;
     const map = new Map<string, string>();
     for (let i = 0; i < tracks.length; i++) {
       const t = tracks[i];
-      const key = normalizeSearchText([
-        t.title, t.artist, t.album, t.genre, t.composer, t.albumArtist, t.publisher, t.lyrics, t.comments,
-        t.year != null ? String(t.year) : '',
-        t.trackNumber != null ? String(t.trackNumber) : '',
-        t.discNumber != null ? String(t.discNumber) : '',
-        t.format,
-        t.bpm != null ? String(t.bpm) : '',
-        t.mediaKind,
-        t.bitrate != null ? String(t.bitrate) : '',
-        t.sampleRate != null ? String(t.sampleRate) : '',
-      ].filter(Boolean).join(' '));
+      let key = cache.get(t);
+      if (key === undefined) {
+        key = normalizeSearchText([
+          t.title, t.artist, t.album, t.genre, t.composer, t.albumArtist, t.publisher, t.lyrics, t.comments,
+          t.year != null ? String(t.year) : '',
+          t.trackNumber != null ? String(t.trackNumber) : '',
+          t.discNumber != null ? String(t.discNumber) : '',
+          t.format,
+          t.bpm != null ? String(t.bpm) : '',
+          t.mediaKind,
+          t.bitrate != null ? String(t.bitrate) : '',
+          t.sampleRate != null ? String(t.sampleRate) : '',
+        ].filter(Boolean).join(' '));
+        cache.set(t, key);
+      }
       map.set(t.id, key);
     }
     return map;
@@ -1321,6 +1333,7 @@ export default function App() {
   selectedPlaylistIdRef.current = selectedPlaylistId;
   const [partyShuffleSeed, setPartyShuffleSeed] = useState<number>(() => Date.now());
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const handleClearSearch = useCallback(() => {
     setSearchQuery('');
   }, []);
@@ -1512,6 +1525,10 @@ export default function App() {
   useEffect(() => {
     // CRITICAL: NEVER overwrite database before restoreTracks has finished!
     if (!hasRestoredTracksRef.current) return;
+    // On Tauri desktop, SQLite is the authoritative database and is updated incrementally
+    // via dbSaveTracksBatch / dbDeleteTracks / dbUpdateTrackRating. Avoid synchronous
+    // JSON.stringify + localStorage.setItem of the entire library on every track mutation.
+    if (isTauri()) return;
 
     const userTracksOnly = tracks.filter(t =>
       !t.id.startsWith('demo_') && 
@@ -1543,9 +1560,7 @@ export default function App() {
           console.warn('LocalStorage snapshot write skipped', e);
         }
         // In browser mode without Tauri, IndexedDB holds the authoritative full library snapshot
-        if (!isTauri()) {
-          saveTracksMetadata(userTracksOnly);
-        }
+        saveTracksMetadata(userTracksOnly);
       } catch (e) {
         console.warn('Failed to save tracks to localStorage/IndexedDB', e);
       }
@@ -1554,9 +1569,12 @@ export default function App() {
   }, [tracks]);
 
   useEffect(() => {
-    if (playbackMeta.size === 0) return;
+    if (playbackMeta.size === 0 || dirtyPlaybackMetaIdsRef.current.size === 0) return;
     const timer = setTimeout(() => {
-      Array.from(playbackMeta.entries()).forEach(([trackId, meta]) => {
+      const dirtyIds = Array.from(dirtyPlaybackMetaIdsRef.current);
+      dirtyPlaybackMetaIdsRef.current.clear();
+      dirtyIds.forEach((trackId) => {
+        const meta = playbackMeta.get(trackId);
         if (meta && (meta.playCount !== undefined || meta.lastPlayed !== undefined)) {
           const playCount = typeof meta.playCount === 'number' ? meta.playCount : 0;
           const lastPlayed = meta.lastPlayed instanceof Date
@@ -1749,6 +1767,7 @@ export default function App() {
     }
 
     // 3. Update Play Count — write to playbackMeta only (does not invalidate filteredTracks/albums)
+    dirtyPlaybackMetaIdsRef.current.add(track.id);
     setPlaybackMeta(prev => {
       const next = new Map(prev);
       const existing: Partial<Track> = next.get(track.id) || {};
@@ -1837,9 +1856,9 @@ export default function App() {
       }
     }
 
-    // Search Query (accelerated with precomputed in-memory searchIndexMap)
-    if (searchQuery.trim()) {
-      const q = normalizeSearchText(searchQuery);
+    // Search Query (accelerated with precomputed in-memory searchIndexMap + deferred input)
+    if (deferredSearchQuery.trim()) {
+      const q = normalizeSearchText(deferredSearchQuery);
       list = list.filter(t => {
         const key = searchIndexMap.get(t.id);
         if (key) return key.includes(q);
@@ -1851,7 +1870,7 @@ export default function App() {
     }
 
     return list;
-  }, [tracks, playlists, selectedPlaylistId, searchQuery, partyShuffleSeed, searchIndexMap]);
+  }, [tracks, playlists, selectedPlaylistId, deferredSearchQuery, partyShuffleSeed, searchIndexMap]);
 
   // Merge playbackMeta into filteredTracks for the actual rendered views.
   // This is cheap: only touches the filtered subset, not the whole library.
@@ -2713,11 +2732,12 @@ function hashString(str: string): string {
       }
     }
 
-    // Persist all updated tracks into library state & IndexedDB
+    // Persist all updated tracks into library state & SQLite/IndexedDB
     setTracks(prev => {
       const map = new Map(persistedTracks.map(t => [t.id, t]));
       const next = prev.map(t => map.has(t.id) ? { ...t, ...map.get(t.id)! } : t);
-      saveTracksMetadata(next).catch(() => {});
+      // On Tauri desktop, upsert only the edited tracks in SQLite instead of rewriting the whole library
+      saveTracksMetadata(isTauri() ? persistedTracks : next).catch(() => {});
       return next;
     });
 
@@ -4354,7 +4374,8 @@ function hashString(str: string): string {
             <>
               {viewMode === 'list' && (
                 <ListView
-                  tracks={displayTracks}
+                  tracks={filteredTracks}
+                  playbackMeta={playbackMeta}
                   currentTrack={currentTrack}
                   isPlaying={isPlaying}
                   playlists={playlists}

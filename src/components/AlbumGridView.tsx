@@ -1300,6 +1300,8 @@ export const AlbumGridView: React.FC<AlbumGridViewProps> = ({
     };
   }, []);
 
+  const selectedAlbumIdSet = useMemo(() => new Set(selectedAlbumIds), [selectedAlbumIds]);
+
   // Split albums into strict rows of length `columnsCount`
   const rows = useMemo(() => {
     const r: Album[][] = [];
@@ -1308,6 +1310,91 @@ export const AlbumGridView: React.FC<AlbumGridViewProps> = ({
     }
     return r;
   }, [sortedAlbums, columnsCount]);
+
+  // Flat virtualized item list for Grouped Album View (headers + album rows with cumulative y-offsets)
+  const GROUP_HEADER_HEIGHT = 76;
+  const groupedVirtual = useMemo(() => {
+    if (!isAlbumGrouped) {
+      return { items: [] as Array<
+        | { type: 'header'; key: string; label: string; count: number; top: number; height: number }
+        | { type: 'row'; key: string; rowAlbums: Album[]; top: number; height: number }
+      >, totalHeight: 0 };
+    }
+    const items: Array<
+      | { type: 'header'; key: string; label: string; count: number; top: number; height: number }
+      | { type: 'row'; key: string; rowAlbums: Album[]; top: number; height: number }
+    > = [];
+    let y = 0;
+    for (const group of albumGroups) {
+      items.push({
+        type: 'header',
+        key: `group-hdr-${group.key}`,
+        label: group.label,
+        count: group.albums.length,
+        top: y,
+        height: GROUP_HEADER_HEIGHT,
+      });
+      y += GROUP_HEADER_HEIGHT;
+      const groupRows = group.rows || [];
+      for (let rowIdx = 0; rowIdx < groupRows.length; rowIdx++) {
+        items.push({
+          type: 'row',
+          key: `group-${group.key}-row-${rowIdx}`,
+          rowAlbums: groupRows[rowIdx],
+          top: y,
+          height: ROW_HEIGHT,
+        });
+        y += ROW_HEIGHT;
+      }
+    }
+    return { items, totalHeight: y };
+  }, [isAlbumGrouped, albumGroups, ROW_HEIGHT]);
+
+  const {
+    visibleGroupedStart,
+    visibleGroupedEnd,
+    groupedTopSpacerHeight,
+    groupedBottomSpacerHeight,
+  } = useMemo(() => {
+    const items = groupedVirtual.items;
+    const total = items.length;
+    if (!isAlbumGrouped || total <= 25) {
+      return {
+        visibleGroupedStart: 0,
+        visibleGroupedEnd: total,
+        groupedTopSpacerHeight: 0,
+        groupedBottomSpacerHeight: 0,
+      };
+    }
+    const overscanPx = OVERSCAN_ROWS * ROW_HEIGHT;
+    const minY = Math.max(0, scrollTop - overscanPx);
+    const maxY = scrollTop + containerHeight + overscanPx;
+
+    // Binary search for first item whose bottom > minY
+    let lo = 0;
+    let hi = total;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (items[mid].top + items[mid].height <= minY) lo = mid + 1;
+      else hi = mid;
+    }
+    const start = lo;
+
+    let end = start;
+    while (end < total && items[end].top < maxY) {
+      end++;
+    }
+    const topSpacer = Math.max(0, (start < total ? items[start].top : 0) - (start > 0 ? ROW_GAP : 0));
+    const lastRendered = end > start ? items[end - 1] : null;
+    const renderedEndY = lastRendered ? lastRendered.top + lastRendered.height : topSpacer;
+    const bottomSpacer = Math.max(0, groupedVirtual.totalHeight - renderedEndY - (end < total ? ROW_GAP : 0));
+    return {
+      visibleGroupedStart: start,
+      visibleGroupedEnd: end,
+      groupedTopSpacerHeight: topSpacer,
+      groupedBottomSpacerHeight: bottomSpacer,
+    };
+  }, [isAlbumGrouped, groupedVirtual, scrollTop, containerHeight, ROW_HEIGHT, OVERSCAN_ROWS]);
 
   // Pre-compute which album the current track belongs to (#6)
   const currentAlbumId = useMemo(() => {
@@ -1500,107 +1587,112 @@ export const AlbumGridView: React.FC<AlbumGridViewProps> = ({
           document.body
         )}
 
-        <div className={`max-w-7xl mx-auto flex flex-col ${isAlbumGrouped ? 'gap-8' : 'gap-6'}`}>
+        <div className="max-w-7xl mx-auto flex flex-col gap-6">
           {isAlbumGrouped ? (
-            albumGroups.map((group) => {
-              const rowsToRender = group.rows || [];
+            <>
+              {groupedTopSpacerHeight > 0 && (
+                <div style={{ height: groupedTopSpacerHeight, flexShrink: 0 }} aria-hidden="true" />
+              )}
 
-              return (
-                <div key={`group-${group.key}`} className="flex flex-col">
-                  {/* Sticky Group / Letter Header */}
-                  <div className={`sticky top-0 z-20 flex items-baseline justify-between pt-4 pb-2 border-b backdrop-blur-md mb-4 select-none ${
-                    isLight
-                      ? 'bg-[#f4f6f9]/90 border-gray-300/80 text-gray-900'
-                      : 'bg-[#121212]/90 border-white/10 text-white'
-                  }`}>
-                    <div className="flex items-baseline gap-3">
-                      <span className="text-2xl font-bold tracking-tight">
-                        {group.label}
-                      </span>
-                      <span className={`text-xs font-medium ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
-                        {group.albums.length} {group.albums.length === 1 ? 'album' : 'albums'}
-                      </span>
+              {groupedVirtual.items.slice(visibleGroupedStart, visibleGroupedEnd).map((item) => {
+                if (item.type === 'header') {
+                  return (
+                    <div
+                      key={item.key}
+                      className={`flex items-baseline justify-between pt-4 pb-2 border-b select-none ${
+                        isLight
+                          ? 'bg-[#f4f6f9]/90 border-gray-300/80 text-gray-900'
+                          : 'bg-[#121212]/90 border-white/10 text-white'
+                      }`}
+                    >
+                      <div className="flex items-baseline gap-3">
+                        <span className="text-2xl font-bold tracking-tight">
+                          {item.label}
+                        </span>
+                        <span className={`text-xs font-medium ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+                          {item.count} {item.count === 1 ? 'album' : 'albums'}
+                        </span>
+                      </div>
                     </div>
+                  );
+                }
+
+                const rowAlbums = item.rowAlbums;
+                const selectedColIndex = rowAlbums.findIndex(a => a.id === expandedAlbumId);
+                const isRowExpanded = selectedColIndex !== -1;
+
+                return (
+                  <div key={item.key} className="flex flex-col">
+                    <div
+                      className="grid gap-5"
+                      style={{
+                        gridTemplateColumns: `repeat(${columnsCount}, minmax(0, 1fr))`,
+                      }}
+                    >
+                      {rowAlbums.map((album) => {
+                        const isSelected = selectedAlbumIdSet.has(album.id);
+                        const isAlbumPlaying = album.id === currentAlbumId;
+
+                        return (
+                          <AlbumCard
+                            key={album.id}
+                            album={album}
+                            isSelected={isSelected}
+                            isAlbumPlaying={isAlbumPlaying}
+                            isPlaying={isPlaying}
+                            isLight={isLight}
+                            onSelectAlbum={handleSelectAlbum}
+                            onPlayAlbumCard={handlePlayAlbumCard}
+                            onAlbumContextMenu={handleAlbumContextMenu}
+                            getAllSelectedAlbums={getAllSelectedAlbums}
+                          />
+                        );
+                      })}
+                    </div>
+
+                    {/* Row-Aware Expanding Shelf / Drawer */}
+                    {isRowExpanded && expandedAlbum && (
+                      <div
+                        id="album-expanded-drawer"
+                        className="relative mt-3 mb-4 animate-in fade-in slide-in-from-top-2 duration-200"
+                      >
+                        <div
+                          className="absolute -top-2.5 z-20 w-0 h-0 transition-all duration-200"
+                          style={{
+                            left: `calc(${(selectedColIndex + 0.5) * (100 / columnsCount)}% - 10px)`,
+                            borderLeft: '10px solid transparent',
+                            borderRight: '10px solid transparent',
+                            borderBottom: `10px solid ${drawerBgColor}`,
+                          }}
+                        />
+
+                        <AlbumDrawer
+                          album={expandedAlbum}
+                          currentTrack={currentTrack}
+                          isPlaying={isPlaying}
+                          isLight={isLight}
+                          selectedTrackIds={selectedDrawerTrackIds}
+                          onSelectTracks={updateSelectedDrawerTrackIds}
+                          onClose={() => {
+                            setExpandedAlbumId(null);
+                            updateSelectedDrawerTrackIds([]);
+                          }}
+                          onPlayTrack={onPlayTrack}
+                          onPlayAlbum={(shuffle) => handlePlayAlbum(expandedAlbum, shuffle)}
+                          onUpdateRating={onUpdateRating}
+                          onOpenGetInfo={onOpenGetInfo}
+                          onTrackContextMenu={onTrackContextMenu}
+                        />
+                      </div>
+                    )}
                   </div>
+                );
+              })}
 
-                  {/* Grid Rows for this group */}
-                  <div className="flex flex-col gap-6">
-                    {rowsToRender.map((rowAlbums, rowIdx) => {
-                      const selectedColIndex = rowAlbums.findIndex(a => a.id === expandedAlbumId);
-                      const isRowExpanded = selectedColIndex !== -1;
-
-                      return (
-                        <div key={`group-${group.key}-row-${rowIdx}`} className="flex flex-col">
-                          <div
-                            className="grid gap-5"
-                            style={{
-                              gridTemplateColumns: `repeat(${columnsCount}, minmax(0, 1fr))`,
-                            }}
-                          >
-                            {rowAlbums.map((album) => {
-                              const isSelected = selectedAlbumIds.includes(album.id);
-                              const isAlbumPlaying = album.id === currentAlbumId;
-                              const activeAlbumTrack = isAlbumPlaying ? currentTrack : null;
-
-                              return (
-                                <AlbumCard
-                                  key={album.id}
-                                  album={album}
-                                  isSelected={isSelected}
-                                  isAlbumPlaying={isAlbumPlaying}
-                                  isPlaying={isPlaying}
-                                  isLight={isLight}
-                                  onSelectAlbum={handleSelectAlbum}
-                                  onPlayAlbumCard={handlePlayAlbumCard}
-                                  onAlbumContextMenu={handleAlbumContextMenu}
-                                  getAllSelectedAlbums={getAllSelectedAlbums}
-                                />
-                              );
-                            })}
-                          </div>
-
-                          {/* Row-Aware Expanding Shelf / Drawer */}
-                          {isRowExpanded && expandedAlbum && (
-                            <div
-                              id="album-expanded-drawer"
-                              className="relative mt-3 mb-4 animate-in fade-in slide-in-from-top-2 duration-200"
-                            >
-                              <div
-                                className="absolute -top-2.5 z-20 w-0 h-0 transition-all duration-200"
-                                style={{
-                                  left: `calc(${(selectedColIndex + 0.5) * (100 / columnsCount)}% - 10px)`,
-                                  borderLeft: '10px solid transparent',
-                                  borderRight: '10px solid transparent',
-                                  borderBottom: `10px solid ${drawerBgColor}`,
-                                }}
-                              />
-
-                              <AlbumDrawer
-                                album={expandedAlbum}
-                                currentTrack={currentTrack}
-                                isPlaying={isPlaying}
-                                isLight={isLight}
-                                selectedTrackIds={selectedDrawerTrackIds}
-                                onSelectTracks={updateSelectedDrawerTrackIds}
-                                onClose={() => {
-                                  setExpandedAlbumId(null);
-                                  updateSelectedDrawerTrackIds([]);
-                                }}
-                                onPlayTrack={onPlayTrack}
-                                onPlayAlbum={(shuffle) => handlePlayAlbum(expandedAlbum, shuffle)}
-                                onUpdateRating={onUpdateRating}
-                                onOpenGetInfo={onOpenGetInfo}
-                                onTrackContextMenu={onTrackContextMenu}
-                              />
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })
+              {groupedBottomSpacerHeight > 0 && (
+                <div style={{ height: groupedBottomSpacerHeight, flexShrink: 0 }} aria-hidden="true" />
+              )}
+            </>
           ) : (
             <>
               {/* Top spacer for virtualized rows above viewport */}
@@ -1625,7 +1717,7 @@ export const AlbumGridView: React.FC<AlbumGridViewProps> = ({
                       }}
                     >
                       {rowAlbums.map((album) => {
-                        const isSelected = selectedAlbumIds.includes(album.id);
+                        const isSelected = selectedAlbumIdSet.has(album.id);
                         // Use pre-computed currentAlbumId instead of Array.some() per card (#6)
                         const isAlbumPlaying = album.id === currentAlbumId;
                         const activeAlbumTrack = isAlbumPlaying ? currentTrack : null;

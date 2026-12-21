@@ -13,6 +13,7 @@ import { beginTrackDragIntent } from '../utils/customDrag';
 
 interface ListViewProps {
   tracks: Track[];
+  playbackMeta?: Map<string, Partial<Track>>;
   currentTrack: Track | null;
   isPlaying: boolean;
   playlists: Playlist[];
@@ -251,7 +252,7 @@ interface TrackRowProps {
   onTrackContextMenu?: (track: Track, e: React.MouseEvent, navigationTracks?: Track[]) => void;
   handleRowClick: (trackId: string, e: React.MouseEvent) => void;
   onStartCustomDrag: (trackIds: string[], track: Track, initialX: number, initialY: number) => void;
-  selectedTrackIds: string[];
+  selectedTrackIdsRef: React.MutableRefObject<string[]>;
   checkedTrackIds?: Set<string>;
   setContextMenuTrackId: (id: string | null) => void;
   updateSelectedTrackIds: (ids: string[]) => void;
@@ -283,7 +284,7 @@ const TrackRow = React.memo<TrackRowProps>(({
   onTrackContextMenu,
   handleRowClick,
   onStartCustomDrag,
-  selectedTrackIds,
+  selectedTrackIdsRef,
   checkedTrackIds,
   setContextMenuTrackId,
   updateSelectedTrackIds,
@@ -298,12 +299,12 @@ const TrackRow = React.memo<TrackRowProps>(({
         const target = e.target as HTMLElement;
         if (target.closest('button, input, select, textarea, a, svg, .no-drag')) return;
 
+        const currentSelected = selectedTrackIdsRef.current;
         const isCheckboxEngaged = (visibleColumns || []).includes('checkbox') && checkedTrackIds && checkedTrackIds.size > 0;
         let idsToDrag: string[];
-        if (isCheckboxEngaged && (checkedTrackIds!.has(track.id) || selectedTrackIds.includes(track.id) || selectedTrackIds.length <= 1)) {
+        if (isCheckboxEngaged && (checkedTrackIds!.has(track.id) || currentSelected.includes(track.id) || currentSelected.length <= 1)) {
           idsToDrag = Array.from(checkedTrackIds!);
         } else {
-          const currentSelected = selectedTrackIds;
           idsToDrag = currentSelected.includes(track.id) ? currentSelected : [track.id];
         }
 
@@ -673,6 +674,7 @@ const TrackRow = React.memo<TrackRowProps>(({
 
 const ListViewComponent: React.FC<ListViewProps> = ({
   tracks,
+  playbackMeta,
   currentTrack,
   isPlaying,
   playlists,
@@ -1213,6 +1215,13 @@ const ListViewComponent: React.FC<ListViewProps> = ({
     } catch (e) {}
   };
 
+  // Stable WeakMap cache so merging playbackMeta for visible rows preserves object identity
+  // when neither the base Track nor its playbackMeta entry changed.
+  const mergedRowCacheRef = useRef<WeakMap<Track, { meta: Partial<Track>; merged: Track }>>(new WeakMap());
+
+  // Only re-sort on playbackMeta changes when actually sorting by playCount or lastPlayed.
+  const playbackSortMeta = (sortField === 'playCount' || sortField === 'lastPlayed') ? playbackMeta : null;
+
   // Define sortedTracks BEFORE any callbacks/effects that reference it to avoid TDZ ReferenceError
   const sortedTracks = useMemo(() => {
     if (!sortField || (sortField === 'trackNumber' && selectedPlaylist?.systemType === 'party_shuffle')) {
@@ -1229,8 +1238,8 @@ const ListViewComponent: React.FC<ListViewProps> = ({
         return 0;
       }
 
-      let valA = a[sortField];
-      let valB = b[sortField];
+      let valA = playbackSortMeta ? (playbackSortMeta.get(a.id)?.[sortField] ?? a[sortField]) : a[sortField];
+      let valB = playbackSortMeta ? (playbackSortMeta.get(b.id)?.[sortField] ?? b[sortField]) : b[sortField];
 
       if (valA === undefined || valA === null) valA = '';
       if (valB === undefined || valB === null) valB = '';
@@ -1275,7 +1284,7 @@ const ListViewComponent: React.FC<ListViewProps> = ({
       return 0;
     });
     return sorted;
-  }, [tracks, sortField, sortAsc, checkedTrackIds, selectedPlaylist]);
+  }, [tracks, sortField, sortAsc, checkedTrackIds, selectedPlaylist, playbackSortMeta]);
 
   const sortedTracksRef = useRef<Track[]>(sortedTracks);
   sortedTracksRef.current = sortedTracks;
@@ -1510,18 +1519,19 @@ const ListViewComponent: React.FC<ListViewProps> = ({
   const handleRowClick = useCallback((trackId: string, e: React.MouseEvent) => {
     if (isBoxSelectingRef.current) return;
 
+    const currentSelected = selectedTrackIdsRef.current;
     let newSelection: string[];
     if (e.shiftKey || e.ctrlKey || e.metaKey) {
-      if (selectedTrackIds.includes(trackId)) {
-        newSelection = selectedTrackIds.filter(id => id !== trackId);
+      if (currentSelected.includes(trackId)) {
+        newSelection = currentSelected.filter(id => id !== trackId);
       } else {
-        newSelection = [...selectedTrackIds, trackId];
+        newSelection = [...currentSelected, trackId];
       }
     } else {
       newSelection = [trackId];
     }
     updateSelectedTrackIds(newSelection);
-  }, [selectedTrackIds, updateSelectedTrackIds]);
+  }, [updateSelectedTrackIds]);
 
   const startCustomTrackDrag = useCallback((trackIds: string[], sampleTrack: Track | null, initialX: number, initialY: number) => {
     const label = trackIds.length > 1 ? `${trackIds.length} Songs` : (sampleTrack?.title || '1 Song');
@@ -1759,11 +1769,22 @@ const ListViewComponent: React.FC<ListViewProps> = ({
               const isSelected = selectedTrackSet.has(track.id);
               const isCheckedTrack = checkedTrackIds.has(track.id);
               const isZebraOdd = idx % 2 === 1;
+              const meta = playbackMeta?.get(track.id);
+              let displayTrack = track;
+              if (meta) {
+                const cached = mergedRowCacheRef.current.get(track);
+                if (cached && cached.meta === meta) {
+                  displayTrack = cached.merged;
+                } else {
+                  displayTrack = { ...track, ...meta };
+                  mergedRowCacheRef.current.set(track, { meta, merged: displayTrack });
+                }
+              }
 
               return (
                 <TrackRow
                   key={track.id}
-                  track={track}
+                  track={displayTrack}
                   idx={idx}
                   isCurrentPlaying={isCurrentPlaying}
                   isPlaying={isPlaying}
@@ -1787,7 +1808,7 @@ const ListViewComponent: React.FC<ListViewProps> = ({
                   onTrackContextMenu={handleTrackContextMenuRow}
                   handleRowClick={handleRowClick}
                   onStartCustomDrag={startCustomTrackDrag}
-                  selectedTrackIds={selectedTrackIds}
+                  selectedTrackIdsRef={selectedTrackIdsRef}
                   checkedTrackIds={checkedTrackIds}
                   setContextMenuTrackId={setContextMenuTrackId}
                   updateSelectedTrackIds={updateSelectedTrackIds}
