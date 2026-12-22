@@ -1166,6 +1166,17 @@ export async function dbSaveTracksBatch(tracks: any[]): Promise<boolean> {
   }
 }
 
+export async function dbUpsertTracksBatch(tracks: any[]): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<boolean>('db_upsert_tracks_batch', { tracks });
+  } catch (e) {
+    console.warn('db_upsert_tracks_batch failed:', e);
+    return false;
+  }
+}
+
 export async function dbUpdateTrackPlayback(
   trackId: string,
   playCount: number,

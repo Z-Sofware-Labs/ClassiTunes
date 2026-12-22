@@ -17,7 +17,7 @@ import { isInternalDragActive, resetDragCursor, CUSTOM_DROP_PLAYLIST_EVENT, CUST
 import { ContextMenu, ContextMenuState } from './components/ContextMenu';
 import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, listConnectedDevices, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, convertWmaToM4a, installFfmpeg, SyncProgressEvent } from './utils/tauriWindow';
 import { platformInfo } from './utils/platform';
-import { hydrateTrackMedia, saveTracksMetadata, getTracksMetadata, deleteMediaFile, clearAllMediaStorage, getCachedArtwork, setCachedArtwork, clearCachedArtwork, getAlbumArtworkCacheKey, dataURLtoBlob, saveMediaFile, savePlaybackMetadata, getAllPlaybackMetadata, deletePlaybackMetadata, trimArtworkBlobs, internTrackStrings, extractPlaybackMetadataFromTracks } from './services/mediaStorage';
+import { hydrateTrackMedia, saveTracksMetadata, upsertTracksMetadata, getTracksMetadata, deleteMediaFile, clearAllMediaStorage, getCachedArtwork, setCachedArtwork, clearCachedArtwork, getAlbumArtworkCacheKey, dataURLtoBlob, saveMediaFile, savePlaybackMetadata, getAllPlaybackMetadata, deletePlaybackMetadata, trimArtworkBlobs, internTrackStrings, extractPlaybackMetadataFromTracks } from './services/mediaStorage';
 import { Upload, Music, Disc, X } from 'lucide-react';
 
 // Lazy-loaded dialogs and views to reduce initial bundle size, memory footprint, and startup latency
@@ -75,7 +75,7 @@ export default function App() {
       let key = cache.get(t);
       if (key === undefined) {
         key = normalizeSearchText([
-          t.title, t.artist, t.album, t.genre, t.composer, t.albumArtist, t.publisher, t.lyrics, t.comments,
+          t.title, t.artist, t.album, t.genre, t.composer, t.albumArtist, t.publisher, t.comments,
           t.year != null ? String(t.year) : '',
           t.trackNumber != null ? String(t.trackNumber) : '',
           t.discNumber != null ? String(t.discNumber) : '',
@@ -466,8 +466,8 @@ export default function App() {
     };
     window.addEventListener('focus', handleFocus);
 
-    // Responsive device polling: Poll every 4 seconds so plugged in MP3/USB drives appear promptly.
-    const interval = setInterval(refreshDevices, 4000);
+    // Background device polling every 12 seconds (window focus still refreshes immediately).
+    const interval = setInterval(refreshDevices, 12000);
     return () => {
       window.removeEventListener('focus', handleFocus);
       clearInterval(interval);
@@ -2738,12 +2738,16 @@ function hashString(str: string): string {
       }
     }
 
-    // Persist all updated tracks into library state & SQLite/IndexedDB
+    // Persist all updated tracks into library state & native DB/IndexedDB
     setTracks(prev => {
       const map = new Map(persistedTracks.map(t => [t.id, t]));
       const next = prev.map(t => map.has(t.id) ? { ...t, ...map.get(t.id)! } : t);
-      // On Tauri desktop, upsert only the edited tracks in SQLite instead of rewriting the whole library
-      saveTracksMetadata(isTauri() ? persistedTracks : next).catch(() => {});
+      // On Tauri desktop, upsert only the edited tracks via journal instead of rewriting the whole library
+      if (isTauri()) {
+        upsertTracksMetadata(persistedTracks).catch(() => {});
+      } else {
+        saveTracksMetadata(next).catch(() => {});
+      }
       return next;
     });
 
@@ -4495,7 +4499,7 @@ function hashString(str: string): string {
 
       {/* Bottom Status Bar */}
       <StatusBar
-        tracks={selectedDevice ? selectedDeviceTracks : displayTracks}
+        tracks={selectedDevice ? selectedDeviceTracks : filteredTracks}
         currentTrack={currentTrack}
         onOpenEQ={() => setIsEQOpen(true)}
         onOpenVisualizer={() => setIsVisualizerOpen(true)}

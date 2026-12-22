@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackRecord {
     pub id: String,
@@ -95,6 +95,9 @@ pub enum JournalMutation {
     },
     Delete {
         ids: Vec<String>,
+    },
+    Upsert {
+        tracks: Vec<TrackRecord>,
     },
 }
 
@@ -267,6 +270,14 @@ impl LibraryDb {
                     self.ordered_ids.retain(|id| self.tracks_by_id.contains_key(id));
                 }
             }
+            JournalMutation::Upsert { tracks } => {
+                for track in tracks {
+                    if !self.tracks_by_id.contains_key(&track.id) {
+                        self.ordered_ids.push(track.id.clone());
+                    }
+                    self.tracks_by_id.insert(track.id.clone(), track);
+                }
+            }
         }
     }
 
@@ -431,6 +442,14 @@ impl LibraryDb {
     }
 
     pub fn upsert_tracks_batch(&mut self, tracks: Vec<TrackRecord>) -> Result<(), String> {
+        if tracks.is_empty() {
+            return Ok(());
+        }
+        // Small upserts (e.g. saving Get Info edits for 1-20 tracks) append to the journal
+        // instead of rewriting the entire library binary snapshot on disk.
+        if tracks.len() <= 20 {
+            return self.append_mutation(JournalMutation::Upsert { tracks });
+        }
         for track in tracks {
             if !self.tracks_by_id.contains_key(&track.id) {
                 self.ordered_ids.push(track.id.clone());
@@ -547,6 +566,8 @@ where
 }
 
 /// Deterministic 64-bit FNV-1a hash of image bytes for deduplicated disk artwork caching.
+/// Downscales oversized embedded covers (>360px) to compact 360x360 JPEGs so WebView2
+/// does not decode 2000x2000-3000x3000 bitmaps (16-36 MB RGBA each) in RAM/VRAM.
 pub fn cache_artwork_bytes_in_dir(bytes: &[u8], mime: &str, cache_dir: &Path) -> Option<String> {
     if bytes.is_empty() {
         return None;
@@ -563,15 +584,42 @@ pub fn cache_artwork_bytes_in_dir(bytes: &[u8], mime: &str, cache_dir: &Path) ->
         "image/bmp" => "bmp",
         _ => "jpg",
     };
-    let file_name = format!("cover_{hash:016x}_{}.{}", bytes.len(), ext);
-    let file_path = cache_dir.join(file_name);
-    if !file_path.exists() {
-        let _ = fs::create_dir_all(cache_dir);
-        if fs::write(&file_path, bytes).is_err() {
-            return None;
+
+    let thumb_path = cache_dir.join(format!("cover_{hash:016x}_{}_360.jpg", bytes.len()));
+    if thumb_path.exists() {
+        return Some(thumb_path.to_string_lossy().into_owned());
+    }
+
+    let orig_path = cache_dir.join(format!("cover_{hash:016x}_{}.{}", bytes.len(), ext));
+    if orig_path.exists() {
+        return Some(orig_path.to_string_lossy().into_owned());
+    }
+
+    let _ = fs::create_dir_all(cache_dir);
+
+    // Downscale large embedded artwork (>24 KB and >360px) to a crisp 360x360 JPEG thumbnail
+    if bytes.len() > 24 * 1024 {
+        if let Ok(img) = image::load_from_memory(bytes) {
+            if img.width() > 360 || img.height() > 360 {
+                let resized = img.thumbnail(360, 360);
+                let mut jpg_buf = Vec::new();
+                if image::DynamicImage::ImageRgb8(resized.to_rgb8())
+                    .write_to(&mut std::io::Cursor::new(&mut jpg_buf), image::ImageFormat::Jpeg)
+                    .is_ok()
+                    && !jpg_buf.is_empty()
+                {
+                    if fs::write(&thumb_path, &jpg_buf).is_ok() {
+                        return Some(thumb_path.to_string_lossy().into_owned());
+                    }
+                }
+            }
         }
     }
-    Some(file_path.to_string_lossy().into_owned())
+
+    if fs::write(&orig_path, bytes).is_err() {
+        return None;
+    }
+    Some(orig_path.to_string_lossy().into_owned())
 }
 
 pub fn cache_artwork_bytes(bytes: &[u8], mime: &str) -> Option<String> {
@@ -580,16 +628,34 @@ pub fn cache_artwork_bytes(bytes: &[u8], mime: &str) -> Option<String> {
 }
 
 #[tauri::command]
-pub fn db_get_all_tracks() -> Result<Vec<TrackRecord>, String> {
-    with_db(|db| Ok(db.get_all_tracks()))
+pub async fn db_get_all_tracks() -> Result<Vec<TrackRecord>, String> {
+    tauri::async_runtime::spawn_blocking(|| with_db(|db| Ok(db.get_all_tracks())))
+        .await
+        .map_err(|e| format!("DB task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn db_save_tracks_batch(tracks: Vec<TrackRecord>) -> Result<bool, String> {
-    with_db(|db| {
-        db.replace_all_tracks(tracks)?;
-        Ok(true)
+pub async fn db_save_tracks_batch(tracks: Vec<TrackRecord>) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        with_db(|db| {
+            db.replace_all_tracks(tracks)?;
+            Ok(true)
+        })
     })
+    .await
+    .map_err(|e| format!("DB task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn db_upsert_tracks_batch(tracks: Vec<TrackRecord>) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        with_db(|db| {
+            db.upsert_tracks_batch(tracks)?;
+            Ok(true)
+        })
+    })
+    .await
+    .map_err(|e| format!("DB task failed: {e}"))?
 }
 
 #[tauri::command]

@@ -863,12 +863,16 @@ fn get_engine_state() -> Result<&'static Arc<Mutex<EngineSharedState>>, String> 
                                     break;
                                 }
 
-                                // Periodic device check every ~1 second (4 iterations of 250ms):
-                                // On Windows WASAPI, when Bluetooth connects/disconnects, the OS updates the default audio endpoint,
-                                // but existing WASAPI streams are not terminated by error callbacks. Polling default_output_device
-                                // ensures audio transparently migrates to Bluetooth headsets or back to speakers.
+                                // Periodic device check: every ~1s while playing (4 * 250ms),
+                                // or every ~3s while paused/idle (12 * 250ms) to reduce idle WASAPI wakeups.
+                                // Explicit DEVICE_REFRESH_REQUESTED signals still react within 250ms.
                                 poll_counter = poll_counter.wrapping_add(1);
-                                if poll_counter % 4 == 0 {
+                                let check_interval = if ATOMIC_PAUSED.load(std::sync::atomic::Ordering::Relaxed) {
+                                    12
+                                } else {
+                                    4
+                                };
+                                if poll_counter % check_interval == 0 {
                                     if let Some(new_dev) = cpal::default_host().default_output_device() {
                                         if let Ok(new_name) = new_dev.name() {
                                             if !new_name.is_empty() && new_name != current_device_name {

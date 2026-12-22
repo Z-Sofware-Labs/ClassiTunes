@@ -6,6 +6,7 @@ import {
   resolveNativeCoverUrlSync,
   dbGetAllTracks,
   dbSaveTracksBatch,
+  dbUpsertTracksBatch,
   dbUpdateTrackPlayback,
   dbUpdateTrackCover,
   dbDeleteTracks,
@@ -20,7 +21,8 @@ const PLAYBACK_METADATA_STORE = 'playback_metadata';
 const ARTWORK_CACHE_LIMIT = 120;
 const ARTWORK_BLOB_LIMIT = 24;
 
-// Lightweight string intern pool for repetitive metadata strings across large libraries
+// Lightweight bounded string intern pool for repetitive metadata strings across large libraries
+const MAX_STRING_POOL = 8000;
 const stringPool = new Map<string, string>();
 
 export function internString(str: string | undefined): string | undefined {
@@ -29,6 +31,7 @@ export function internString(str: string | undefined): string | undefined {
   if (str.length > 256) return str;
   const existing = stringPool.get(str);
   if (existing !== undefined) return existing;
+  if (stringPool.size >= MAX_STRING_POOL) return str;
   stringPool.set(str, str);
   return str;
 }
@@ -175,8 +178,8 @@ export async function clearAllMediaStorage(): Promise<void> {
   }
 }
 
-export async function saveTracksMetadata(tracks: any[]): Promise<void> {
-  const lightweightTracks = tracks.map((t) => {
+function toLightweightTracks(tracks: any[]): any[] {
+  return tracks.map((t) => {
     const { file, ...rest } = t;
     let coverUrl = rest.coverUrl;
     if (coverUrl && (coverUrl.startsWith('data:') || coverUrl.startsWith('blob:'))) {
@@ -200,6 +203,19 @@ export async function saveTracksMetadata(tracks: any[]): Promise<void> {
         : rest.dateAdded;
     return { ...rest, coverUrl, audioUrl, lastPlayed, dateAdded };
   });
+}
+
+export async function upsertTracksMetadata(tracks: any[]): Promise<void> {
+  if (!tracks || tracks.length === 0) return;
+  const lightweightTracks = toLightweightTracks(tracks);
+  if (isTauri()) {
+    const ok = await dbUpsertTracksBatch(lightweightTracks);
+    if (ok) return;
+  }
+}
+
+export async function saveTracksMetadata(tracks: any[]): Promise<void> {
+  const lightweightTracks = toLightweightTracks(tracks);
 
   if (isTauri()) {
     const ok = await dbSaveTracksBatch(lightweightTracks);

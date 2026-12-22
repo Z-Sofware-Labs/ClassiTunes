@@ -258,8 +258,9 @@ struct RawMtpStorageEntry {
 fn list_windows_mtp_devices() -> Vec<Mp3Device> {
     if let Ok(guard) = mtp_devices_cache().lock() {
         if let Some((ts, ref cached)) = *guard {
-            // Keep MTP cache valid for 20 seconds so repeated calls do not spam powershell processes
-            if ts.elapsed() < std::time::Duration::from_secs(20) {
+            // Keep MTP cache valid for 120 seconds so idle polling does not repeatedly
+            // spawn powershell.exe + .NET CLR processes on Windows.
+            if ts.elapsed() < std::time::Duration::from_secs(120) {
                 return cached.clone();
             }
         }

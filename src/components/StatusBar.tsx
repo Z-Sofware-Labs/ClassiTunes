@@ -22,7 +22,7 @@ interface StatusBarProps {
   isDeviceView?: boolean;
 }
 
-export const StatusBar: React.FC<StatusBarProps> = ({
+const StatusBarComponent: React.FC<StatusBarProps> = ({
   tracks,
   currentTrack,
   onOpenEQ,
@@ -298,3 +298,5 @@ export const StatusBar: React.FC<StatusBarProps> = ({
     </footer>
   );
 };
+
+export const StatusBar = React.memo(StatusBarComponent);

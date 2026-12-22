@@ -1228,62 +1228,98 @@ const ListViewComponent: React.FC<ListViewProps> = ({
       return sortAsc ? tracks : [...tracks].reverse();
     }
 
-    const sorted = [...tracks].sort((a, b) => {
-      if (sortField === ('isChecked' as any)) {
+    const dir = sortAsc ? 1 : -1;
+
+    if (sortField === ('isChecked' as any)) {
+      return [...tracks].sort((a, b) => {
         const aChecked = checkedTrackIds.has(a.id);
         const bChecked = checkedTrackIds.has(b.id);
-        if (aChecked !== bChecked) {
-          return sortAsc ? (aChecked ? -1 : 1) : (aChecked ? 1 : -1);
-        }
-        return 0;
+        if (aChecked === bChecked) return 0;
+        return (aChecked ? -1 : 1) * dir;
+      });
+    }
+
+    // Fast ASCII check (letters/spaces/basic punctuation without digits) so pure ASCII
+    // comparisons bypass ICU Intl.Collator while digits & Unicode keep exact natural collation.
+    const isSimpleAscii = (s: string): boolean => {
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c < 32 || c > 126 || (c >= 48 && c <= 57)) return false;
+      }
+      return true;
+    };
+
+    const compareStringsFast = (
+      rawA: string,
+      lowerA: string,
+      asciiA: boolean,
+      rawB: string,
+      lowerB: string,
+      asciiB: boolean,
+    ): number => {
+      if (asciiA && asciiB) {
+        return lowerA < lowerB ? -1 : lowerA > lowerB ? 1 : 0;
+      }
+      return listCollator.compare(rawA, rawB);
+    };
+
+    const isDateField = sortField === 'dateAdded' || sortField === 'lastPlayed';
+    const isTitleSort = sortField === 'title';
+
+    // Schwartzian transform: precompute sort keys once in O(N) instead of O(N log N)
+    const keyed = tracks.map((track) => {
+      const rawVal = playbackSortMeta
+        ? (playbackSortMeta.get(track.id)?.[sortField] ?? track[sortField])
+        : track[sortField];
+      const titleRaw = track.title || '';
+      const titleLower = titleRaw.toLowerCase();
+      const titleAscii = isSimpleAscii(titleRaw);
+
+      if (isDateField) {
+        const numVal = typeof rawVal === 'number'
+          ? rawVal
+          : (rawVal ? Date.parse(String(rawVal)) || 0 : 0);
+        return { track, isNum: true, numVal, strRaw: '', strLower: '', strAscii: true, titleRaw, titleLower, titleAscii };
       }
 
-      let valA = playbackSortMeta ? (playbackSortMeta.get(a.id)?.[sortField] ?? a[sortField]) : a[sortField];
-      let valB = playbackSortMeta ? (playbackSortMeta.get(b.id)?.[sortField] ?? b[sortField]) : b[sortField];
-
-      if (valA === undefined || valA === null) valA = '';
-      if (valB === undefined || valB === null) valB = '';
-
-      if (sortField === 'dateAdded' || sortField === 'lastPlayed') {
-        const tA = typeof valA === 'number' ? valA : Date.parse(String(valA || '')) || 0;
-        const tB = typeof valB === 'number' ? valB : Date.parse(String(valB || '')) || 0;
-        if (tA !== tB) {
-          return sortAsc ? tA - tB : tB - tA;
-        }
-        const cmpTitle = listCollator.compare(a.title || '', b.title || '');
-        return sortAsc ? cmpTitle : -cmpTitle;
+      if (typeof rawVal === 'number') {
+        return { track, isNum: true, numVal: rawVal, strRaw: '', strLower: '', strAscii: true, titleRaw, titleLower, titleAscii };
       }
 
-      if (typeof valA === 'number' || typeof valB === 'number') {
-        const numA = typeof valA === 'number' ? valA : Number(valA) || 0;
-        const numB = typeof valB === 'number' ? valB : Number(valB) || 0;
-        if (numA !== numB) {
-          return sortAsc ? numA - numB : numB - numA;
-        }
-        if (sortField !== 'title') {
-          const cmpTitle = listCollator.compare(a.title || '', b.title || '');
-          return sortAsc ? cmpTitle : -cmpTitle;
-        }
-        return 0;
+      const strRaw = rawVal === undefined || rawVal === null ? '' : String(rawVal);
+      const strLower = strRaw.toLowerCase();
+      return {
+        track,
+        isNum: false,
+        numVal: 0,
+        strRaw,
+        strLower,
+        strAscii: isSimpleAscii(strRaw),
+        titleRaw,
+        titleLower,
+        titleAscii,
+      };
+    });
+
+    keyed.sort((a, b) => {
+      let cmp = 0;
+      if (a.isNum || b.isNum) {
+        const numA = a.isNum ? a.numVal : (Number(a.strRaw) || 0);
+        const numB = b.isNum ? b.numVal : (Number(b.strRaw) || 0);
+        cmp = numA - numB;
+      } else {
+        cmp = compareStringsFast(a.strRaw, a.strLower, a.strAscii, b.strRaw, b.strLower, b.strAscii);
       }
 
-      if (typeof valA === 'string' || typeof valB === 'string') {
-        const strA = String(valA || '');
-        const strB = String(valB || '');
-        const cmp = listCollator.compare(strA, strB);
-        if (cmp !== 0) {
-          return sortAsc ? cmp : -cmp;
-        }
-        if (sortField !== 'title') {
-          const cmpTitle = listCollator.compare(a.title || '', b.title || '');
-          return sortAsc ? cmpTitle : -cmpTitle;
-        }
-        return 0;
+      if (cmp !== 0) return cmp * dir;
+      if (!isTitleSort) {
+        const cmpTitle = compareStringsFast(a.titleRaw, a.titleLower, a.titleAscii, b.titleRaw, b.titleLower, b.titleAscii);
+        return cmpTitle * dir;
       }
-
       return 0;
     });
-    return sorted;
+
+    return keyed.map((k) => k.track);
   }, [tracks, sortField, sortAsc, checkedTrackIds, selectedPlaylist, playbackSortMeta]);
 
   const sortedTracksRef = useRef<Track[]>(sortedTracks);

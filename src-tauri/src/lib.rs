@@ -1831,10 +1831,10 @@ fn start_audio_stream_server_internal() -> u16 {
     // each spawning its own thread — leading to unbounded thread churn and memory pressure
     // on Linux where seek-heavy usage is common due to the stream server workaround.
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
+        .num_threads(2)
         .thread_name(|i| format!("audio-stream-{i}"))
         .build()
-        .unwrap_or_else(|_| rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap());
+        .unwrap_or_else(|_| rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap());
 
     std::thread::spawn(move || {
         for request in server.incoming_requests() {
@@ -3012,6 +3012,18 @@ fn set_playback_sleep_inhibit(inhibit: bool) -> Result<bool, String> {
 }
 
 pub fn run() {
+    // Cap Rayon's global worker pool so metadata scans and device syncs leave
+    // headroom for WebView2 UI rendering and the real-time CPAL audio thread
+    // (especially on 4-6 thread / 35W CPUs like Intel i5-9550T).
+    let logical_cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let worker_threads = logical_cpus.saturating_sub(2).clamp(2, 6);
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(worker_threads)
+        .thread_name(|i| format!("ct-worker-{i}"))
+        .build_global();
+
     #[cfg(target_os = "linux")]
     {
         std::env::set_var("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1");
@@ -3088,6 +3100,7 @@ pub fn run() {
             install_linux_package_elevated,
             db::db_get_all_tracks,
             db::db_save_tracks_batch,
+            db::db_upsert_tracks_batch,
             db::db_update_track_playback,
             db::db_update_track_rating,
             db::db_update_track_cover,
