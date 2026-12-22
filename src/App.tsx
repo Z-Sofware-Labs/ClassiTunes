@@ -5,6 +5,7 @@ import { INITIAL_TRACKS, INITIAL_PLAYLISTS } from './data/demoTracks';
 import { audioEngine } from './services/audioEngine';
 import { parseAudioFile, extractID3TagsFromTrack, getAudioDuration } from './services/metadataParser';
 import { HeaderBar, DeviceSyncProgressInfo } from './components/HeaderBar';
+import { MiniPlayer } from './components/MiniPlayer';
 import { Sidebar } from './components/Sidebar';
 import { ListView, ColumnId, DEFAULT_VISIBLE } from './components/ListView';
 import { AlbumGridView, sortAlbumsList } from './components/AlbumGridView';
@@ -12,10 +13,10 @@ import { StatusBar } from './components/StatusBar';
 import { evaluateSmartPlaylist } from './utils/smartPlaylist';
 import { normalizeSearchText } from './utils/textUtils';
 import { exportPlaylistToDesktopCsv } from './utils/csvExport';
-import { exportPlaylistToM3u, pickAndReadM3uFile, parseM3uEntries } from './utils/m3uExport';
+import { exportPlaylistToM3u, pickAndReadM3uFile, parseM3uEntries, M3uEntry } from './utils/m3uExport';
 import { isInternalDragActive, resetDragCursor, CUSTOM_DROP_PLAYLIST_EVENT, CUSTOM_DROP_DEVICE_EVENT } from './utils/customDrag';
 import { ContextMenu, ContextMenuState } from './components/ContextMenu';
-import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, listConnectedDevices, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, convertWmaToM4a, installFfmpeg, SyncProgressEvent } from './utils/tauriWindow';
+import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, listConnectedDevices, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, convertWmaToM4a, installFfmpeg, SyncProgressEvent, enterMiniPlayerWindow, exitMiniPlayerWindow, setMiniPlayerAlwaysOnTop } from './utils/tauriWindow';
 import { platformInfo } from './utils/platform';
 import { hydrateTrackMedia, saveTracksMetadata, upsertTracksMetadata, getTracksMetadata, deleteMediaFile, clearAllMediaStorage, getCachedArtwork, setCachedArtwork, clearCachedArtwork, getAlbumArtworkCacheKey, dataURLtoBlob, saveMediaFile, savePlaybackMetadata, getAllPlaybackMetadata, deletePlaybackMetadata, trimArtworkBlobs, internTrackStrings, extractPlaybackMetadataFromTracks } from './services/mediaStorage';
 import { Upload, Music, Disc, X } from 'lucide-react';
@@ -238,6 +239,8 @@ export default function App() {
     }
     return DEFAULT_APP_SETTINGS;
   });
+  const appSettingsRef = useRef(appSettings);
+  appSettingsRef.current = appSettings;
 
 
   // Setup Window Bounds Persistence (Tauri / Web)
@@ -495,8 +498,12 @@ export default function App() {
     setImportProgress(prev => prev ? { ...prev, statusText: 'Cancelling...' } : null);
   };
 
-  // Helper to enrich newly added or relocated tracks with real ID3/MP4 tags & album cover from disk
-  const enrichTracksFromDisk = useCallback(async (targetTracks: Track[]) => {
+  // Helper to enrich newly added or relocated tracks with real ID3/MP4 tags & album cover from disk,
+  // optionally organizing newly imported files into defaultMusicPath, and persisting to LibraryDb.
+  const enrichTracksFromDisk = useCallback(async (
+    targetTracks: Track[],
+    options?: { organizeNewFiles?: boolean }
+  ) => {
     if (!isTauri() || targetTracks.length === 0) return;
     const withPaths = targetTracks.filter(t => Boolean(t.filePath));
     if (withPaths.length === 0) return;
@@ -504,12 +511,18 @@ export default function App() {
     try {
       const { convertFileSrc } = await import('@tauri-apps/api/core');
       const updates = new Map<string, Partial<Track>>();
+      const shouldOrganize = Boolean(
+        options?.organizeNewFiles &&
+        appSettingsRef.current.organizeMusicFolders &&
+        appSettingsRef.current.defaultMusicPath
+      );
       const CHUNK = 40;
       for (let i = 0; i < withPaths.length; i += CHUNK) {
         const slice = withPaths.slice(i, i + CHUNK);
         const batchMeta = await readTauriMusicMetadataBatch(slice.map(t => t.filePath!));
         for (const t of slice) {
-          const meta = batchMeta[t.filePath!];
+          const origPath = t.filePath!;
+          const meta = batchMeta[origPath];
           if (!meta) continue;
           const resolvedCover = meta.coverUrl
             ? (resolveNativeCoverUrlSync(meta.coverUrl) || meta.coverUrl)
@@ -521,6 +534,24 @@ export default function App() {
               setCachedArtwork(albumKey, resolvedCover);
             }
           }
+
+          let finalPath = origPath;
+          if (shouldOrganize) {
+            try {
+              const filename = origPath.split(/[/\\]/).pop() || 'Track.mp3';
+              finalPath = await organizeTauriMusicFile(
+                origPath,
+                appSettingsRef.current.defaultMusicPath,
+                meta.artist?.trim() || t.artist || 'Unknown Artist',
+                meta.album?.trim() || t.album || 'Unknown Album',
+                meta.title?.trim() || t.title || filename.replace(/\.[^.]+$/, ''),
+                filename
+              );
+            } catch (orgErr) {
+              console.warn('Failed to organize M3U imported track:', origPath, orgErr);
+            }
+          }
+
           updates.set(t.id, {
             title: meta.title?.trim() || t.title,
             artist: meta.artist?.trim() || t.artist,
@@ -539,21 +570,239 @@ export default function App() {
             sizeBytes: meta.sizeBytes ?? t.sizeBytes,
             replayGainDb: meta.replayGainDb ?? t.replayGainDb,
             coverUrl: resolvedCover,
-            audioUrl: convertFileSrc(t.filePath!),
+            filePath: finalPath,
+            audioUrl: convertFileSrc(finalPath),
           });
         }
       }
 
       if (updates.size > 0) {
+        const persistedBatch: Track[] = [];
         setTracks(prev => prev.map(t => {
           const patch = updates.get(t.id);
-          return patch ? { ...t, ...patch } : t;
+          if (!patch) return t;
+          const merged = { ...t, ...patch };
+          persistedBatch.push(merged);
+          return merged;
         }));
+        // Persist enriched metadata & paths to Rust LibraryDb (journal upsert for small batches)
+        if (persistedBatch.length > 0) {
+          void upsertTracksMetadata(persistedBatch);
+        }
       }
     } catch (err) {
       console.warn('Failed to enrich tracks from disk:', err);
     }
   }, []);
+
+  // Unified iTunes-style + Smart Fallback M3U/M3U8 playlist importer
+  const importM3uPlaylists = useCallback(async (
+    sources: Array<{ name: string; entries: M3uEntry[] }>
+  ) => {
+    if (sources.length === 0) return;
+
+    const AUDIO_EXT_RE = /\.(mp3|m4a|m4b|m4p|m4r|mp4|aac|alac|flac|wav|ogg|aif|aiff|opus|webm|mkv|wma)$/i;
+    const normFs = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+    const fileNameOf = (p: string) => (p.split(/[/\\]/).pop() || '').toLowerCase();
+    const artistTitleKey = (artist?: string, title?: string) => {
+      const a = (artist || '').trim().toLowerCase();
+      const t = (title || '').trim().toLowerCase();
+      return a && t ? `${a}|#|${t}` : '';
+    };
+
+    // 1. Build O(1) lookup indices across existing library tracks once
+    const byPath = new Map<string, Track>();
+    const byFileName = new Map<string, Track[]>();
+    const byArtistTitle = new Map<string, Track[]>();
+    for (const t of mergedTracksRef.current) {
+      if (t.filePath) {
+        byPath.set(normFs(t.filePath), t);
+        const fn = fileNameOf(t.filePath);
+        if (fn) {
+          const list = byFileName.get(fn);
+          if (list) list.push(t);
+          else byFileName.set(fn, [t]);
+        }
+      }
+      const atKey = artistTitleKey(t.artist, t.title);
+      if (atKey) {
+        const list = byArtistTitle.get(atKey);
+        if (list) list.push(t);
+        else byArtistTitle.set(atKey, [t]);
+      }
+    }
+
+    // Smart fallback matcher for tracks already in library at a different path/drive
+    const findLibraryFallbackMatch = (entry: M3uEntry): Track | undefined => {
+      // (a) Match by #EXTINF Artist + Title (disambiguate by duration if multiple)
+      const atKey = artistTitleKey(entry.artist, entry.title);
+      if (atKey) {
+        const candidates = byArtistTitle.get(atKey);
+        if (candidates && candidates.length > 0) {
+          if (candidates.length === 1 || !entry.duration) return candidates[0];
+          const durMatch = candidates.find(c => c.duration > 0 && Math.abs(c.duration - entry.duration!) <= 3);
+          return durMatch || candidates[0];
+        }
+      }
+
+      // (b) Match by filename (unambiguous single match, or disambiguated by #EXTINF metadata)
+      const fn = fileNameOf(entry.path);
+      if (fn) {
+        const candidates = byFileName.get(fn);
+        if (candidates && candidates.length === 1) {
+          return candidates[0];
+        }
+        if (candidates && candidates.length > 1) {
+          if (entry.title) {
+            const normTitle = entry.title.trim().toLowerCase();
+            const titleMatch = candidates.find(c => (c.title || '').trim().toLowerCase() === normTitle);
+            if (titleMatch) return titleMatch;
+          }
+          if (entry.duration) {
+            const durMatch = candidates.find(c => c.duration > 0 && Math.abs(c.duration - entry.duration!) <= 3);
+            if (durMatch) return durMatch;
+          }
+        }
+      }
+      return undefined;
+    };
+
+    // 2. Batch-stat unmatched local audio paths on Tauri (iTunes skips non-existent files)
+    const existingDiskPaths = new Set<string>();
+    if (isTauri()) {
+      const candidatePaths: string[] = [];
+      const seenCandidate = new Set<string>();
+      for (const src of sources) {
+        for (const entry of src.entries) {
+          if (!entry.path || /^https?:\/\//i.test(entry.path)) continue;
+          if (!AUDIO_EXT_RE.test(entry.path)) continue;
+          const norm = normFs(entry.path);
+          if (byPath.has(norm) || seenCandidate.has(norm)) continue;
+          if (findLibraryFallbackMatch(entry)) continue;
+          seenCandidate.add(norm);
+          candidatePaths.push(entry.path);
+        }
+      }
+      if (candidatePaths.length > 0) {
+        try {
+          const stats = await batchStatFiles(candidatePaths);
+          for (const st of stats) {
+            if (st.exists) {
+              existingDiskPaths.add(normFs(st.path));
+            }
+          }
+        } catch (err) {
+          console.warn('Failed to stat M3U candidate paths:', err);
+        }
+      }
+    }
+
+    // 3. Resolve entries into playlists & newly imported library tracks
+    const createdPlaylists: Playlist[] = [];
+    const newlyAddedTracks: Track[] = [];
+    const usedNames = new Set(playlistsRef.current.map(p => p.name.toLowerCase()));
+    let skippedCount = 0;
+
+    for (const src of sources) {
+      let name = src.name || 'Imported Playlist';
+      let suffix = 2;
+      while (usedNames.has(name.toLowerCase())) {
+        name = `${src.name || 'Imported Playlist'} (${suffix++})`;
+      }
+      usedNames.add(name.toLowerCase());
+
+      const matchedIds: string[] = [];
+      const seen = new Set<string>();
+
+      for (let idx = 0; idx < src.entries.length; idx++) {
+        const entry = src.entries[idx];
+        if (!entry.path || /^https?:\/\//i.test(entry.path)) {
+          skippedCount++;
+          continue;
+        }
+        const norm = normFs(entry.path);
+
+        // Case 2: Exact path already in library
+        let track = byPath.get(norm);
+
+        // Case 3: Smart fallback match against existing library (moved folder/drive)
+        if (!track) {
+          track = findLibraryFallbackMatch(entry);
+        }
+
+        // Case 1: Not in library — import into Library only if it exists on disk & is audio
+        if (!track) {
+          const isAudio = AUDIO_EXT_RE.test(entry.path);
+          const existsOnDisk = !isTauri() || existingDiskPaths.has(norm);
+          if (!isAudio || !existsOnDisk) {
+            skippedCount++;
+            continue;
+          }
+          const fallbackTitle = (entry.path.split(/[/\\]/).pop() || 'Unknown Title').replace(/\.[^.]+$/, '');
+          track = {
+            id: `m3u_${Date.now()}_${createdPlaylists.length}_${idx}`,
+            title: entry.title || fallbackTitle,
+            artist: entry.artist || 'Unknown Artist',
+            album: 'Unknown Album',
+            genre: 'Unknown',
+            duration: entry.duration || 0,
+            audioUrl: '',
+            filePath: entry.path,
+            rating: 0,
+            playCount: 0,
+            dateAdded: new Date().toISOString(),
+          };
+          byPath.set(norm, track);
+          const fn = fileNameOf(entry.path);
+          if (fn) {
+            const list = byFileName.get(fn);
+            if (list) list.push(track);
+            else byFileName.set(fn, [track]);
+          }
+          const atKey = artistTitleKey(track.artist, track.title);
+          if (atKey) {
+            const list = byArtistTitle.get(atKey);
+            if (list) list.push(track);
+            else byArtistTitle.set(atKey, [track]);
+          }
+          newlyAddedTracks.push(track);
+        }
+
+        if (!seen.has(track.id)) {
+          seen.add(track.id);
+          matchedIds.push(track.id);
+        }
+      }
+
+      createdPlaylists.push({
+        id: `pl_${Date.now()}_${createdPlaylists.length}`,
+        name,
+        systemType: 'user',
+        trackIds: matchedIds,
+      });
+    }
+
+    if (newlyAddedTracks.length > 0) {
+      setTracks(prev => [...prev, ...newlyAddedTracks]);
+      if (isTauri()) {
+        // Persist immediately so newly imported tracks survive restarts, then enrich tags/artwork
+        void upsertTracksMetadata(newlyAddedTracks);
+      }
+      void enrichTracksFromDisk(newlyAddedTracks, { organizeNewFiles: true });
+    }
+
+    if (createdPlaylists.length > 0) {
+      setPlaylists(prev => [...prev, ...createdPlaylists]);
+      setSelectedPlaylistId(createdPlaylists[createdPlaylists.length - 1].id);
+      setSelectedDevice(null);
+    }
+
+    if (skippedCount > 0) {
+      window.alert(
+        `${skippedCount} ${skippedCount === 1 ? 'song' : 'songs'} in the playlist could not be imported because the ${skippedCount === 1 ? 'file was' : 'files were'} not found on disk.`
+      );
+    }
+  }, [enrichTracksFromDisk]);
 
   const handleDropTracksToDevice = async (trackIds: string[], dev: Mp3Device, skipDuplicateCheck = false) => {
     // Keep user on the library view without switching the main view to the device
@@ -733,73 +982,16 @@ export default function App() {
               if (m3uPaths.length > 0) {
                 try {
                   const { readTextFile } = await import('@tauri-apps/plugin-fs');
-                  const byPath = new Map<string, Track>();
-                  for (const t of mergedTracksRef.current) {
-                    if (t.filePath) {
-                      byPath.set(t.filePath.replace(/\\/g, '/').toLowerCase(), t);
-                    }
-                  }
-                  const createdPlaylists: Playlist[] = [];
-                  const newlyAddedTracks: Track[] = [];
-                  const usedNames = new Set(playlistsRef.current.map(p => p.name.toLowerCase()));
+                  const sources: Array<{ name: string; entries: M3uEntry[] }> = [];
                   for (const m3uPath of m3uPaths) {
                     const content = await readTextFile(m3uPath);
                     const lastSep = Math.max(m3uPath.lastIndexOf('/'), m3uPath.lastIndexOf('\\'));
                     const baseDir = lastSep > 0 ? m3uPath.slice(0, lastSep) : undefined;
                     const rawName = m3uPath.split(/[/\\]/).pop() || 'Imported Playlist';
-                    const baseName = rawName.replace(/\.(m3u8|m3u)$/i, '').trim() || 'Imported Playlist';
-                    let name = baseName;
-                    let suffix = 2;
-                    while (usedNames.has(name.toLowerCase())) {
-                      name = `${baseName} (${suffix++})`;
-                    }
-                    usedNames.add(name.toLowerCase());
-                    const entries = parseM3uEntries(content, baseDir);
-                    const matchedIds: string[] = [];
-                    const seen = new Set<string>();
-                    for (let idx = 0; idx < entries.length; idx++) {
-                      const entry = entries[idx];
-                      const norm = entry.path.replace(/\\/g, '/').toLowerCase();
-                      let track = byPath.get(norm);
-                      if (!track) {
-                        const fallbackTitle = (entry.path.split(/[/\\]/).pop() || 'Unknown Title').replace(/\.[^.]+$/, '');
-                        track = {
-                          id: `m3u_${Date.now()}_${createdPlaylists.length}_${idx}`,
-                          title: entry.title || fallbackTitle,
-                          artist: entry.artist || 'Unknown Artist',
-                          album: 'Unknown Album',
-                          genre: 'Unknown',
-                          duration: entry.duration || 0,
-                          audioUrl: '',
-                          filePath: entry.path,
-                          rating: 0,
-                          playCount: 0,
-                          dateAdded: new Date().toISOString(),
-                        };
-                        byPath.set(norm, track);
-                        newlyAddedTracks.push(track);
-                      }
-                      if (!seen.has(track.id)) {
-                        seen.add(track.id);
-                        matchedIds.push(track.id);
-                      }
-                    }
-                    createdPlaylists.push({
-                      id: `pl_${Date.now()}_${createdPlaylists.length}`,
-                      name,
-                      systemType: 'user',
-                      trackIds: matchedIds,
-                    });
+                    const name = rawName.replace(/\.(m3u8|m3u)$/i, '').trim() || 'Imported Playlist';
+                    sources.push({ name, entries: parseM3uEntries(content, baseDir) });
                   }
-                  if (newlyAddedTracks.length > 0) {
-                    setTracks(prev => [...prev, ...newlyAddedTracks]);
-                    void enrichTracksFromDisk(newlyAddedTracks);
-                  }
-                  if (createdPlaylists.length > 0) {
-                    setPlaylists(prev => [...prev, ...createdPlaylists]);
-                    setSelectedPlaylistId(createdPlaylists[createdPlaylists.length - 1].id);
-                    setSelectedDevice(null);
-                  }
+                  await importM3uPlaylists(sources);
                 } catch (err) {
                   console.error('Failed to import dropped M3U playlist:', err);
                 }
@@ -1863,16 +2055,22 @@ export default function App() {
     }
 
     // Search Query (accelerated with precomputed in-memory searchIndexMap + deferred input)
+    // Uses multi-word token matching while preserving normalizeSearchText (accents/tildes/diacritics).
     if (deferredSearchQuery.trim()) {
       const q = normalizeSearchText(deferredSearchQuery);
-      list = list.filter(t => {
-        const key = searchIndexMap.get(t.id);
-        if (key) return key.includes(q);
-        return normalizeSearchText([
-          t.title, t.artist, t.album, t.genre, t.composer, t.albumArtist, t.publisher, t.lyrics, t.comments,
-          t.year, t.trackNumber, t.discNumber, t.format, t.bpm, t.mediaKind, t.bitrate, t.sampleRate
-        ].filter(Boolean).join(' ')).includes(q);
-      });
+      const terms = q.split(/\s+/).filter(Boolean);
+      if (terms.length > 0) {
+        list = list.filter(t => {
+          const key = searchIndexMap.get(t.id) ?? normalizeSearchText([
+            t.title, t.artist, t.album, t.genre, t.composer, t.albumArtist, t.publisher, t.comments,
+            t.year, t.trackNumber, t.discNumber, t.format, t.bpm, t.mediaKind, t.bitrate, t.sampleRate
+          ].filter(Boolean).join(' '));
+          for (let i = 0; i < terms.length; i++) {
+            if (!key.includes(terms[i])) return false;
+          }
+          return true;
+        });
+      }
     }
 
     return list;
@@ -3162,11 +3360,53 @@ function hashString(str: string): string {
 
   const handleExportPlaylistM3u = useCallback(async (pl: Playlist) => {
     const viewMissing = missingTrackIdsByViewRef.current[pl.id];
-    let plTracks = pl.isSmart
-      ? evaluateSmartPlaylist(pl, mergedTracksRef.current)
-      : pl.trackIds
-          .map(id => mergedTracksRef.current.find(t => t.id === id))
-          .filter((t): t is Track => Boolean(t));
+    const allTracks = mergedTracksRef.current;
+    const byId = new Map<string, Track>();
+    for (let i = 0; i < allTracks.length; i++) {
+      byId.set(allTracks[i].id, allTracks[i]);
+    }
+
+    let plTracks: Track[];
+    if (pl.isFolder) {
+      const seenIds = new Set<string>();
+      const collected: Track[] = [];
+      const collectFolder = (folderId: string) => {
+        const children = playlistsRef.current.filter(p => p.parentId === folderId);
+        for (const ch of children) {
+          if (ch.isFolder) {
+            collectFolder(ch.id);
+          } else if (ch.isSmart) {
+            for (const t of evaluateSmartPlaylist(ch, allTracks)) {
+              if (!seenIds.has(t.id)) {
+                seenIds.add(t.id);
+                collected.push(t);
+              }
+            }
+          } else {
+            for (const id of ch.trackIds) {
+              if (!seenIds.has(id)) {
+                const t = byId.get(id);
+                if (t) {
+                  seenIds.add(id);
+                  collected.push(t);
+                }
+              }
+            }
+          }
+        }
+      };
+      collectFolder(pl.id);
+      plTracks = collected;
+    } else if (pl.isSmart) {
+      plTracks = evaluateSmartPlaylist(pl, allTracks);
+    } else {
+      plTracks = [];
+      for (const id of pl.trackIds) {
+        const t = byId.get(id);
+        if (t) plTracks.push(t);
+      }
+    }
+
     if (viewMissing && viewMissing.size > 0) {
       plTracks = plTracks.filter(t => !viewMissing.has(t.id));
     }
@@ -3184,72 +3424,22 @@ function hashString(str: string): string {
         } catch {}
       }
     }
-    await exportPlaylistToM3u(pl.name, plTracks);
+    const res = await exportPlaylistToM3u(pl.name, plTracks);
+    if (!res.success && !res.cancelled && res.error) {
+      window.alert(`Could not export playlist "${pl.name}": ${res.error}`);
+    }
   }, []);
 
   const handleImportPlaylistM3u = useCallback(async () => {
     try {
       const result = await pickAndReadM3uFile();
       if (!result) return;
-      const byPath = new Map<string, Track>();
-      for (const t of mergedTracksRef.current) {
-        if (t.filePath) {
-          byPath.set(t.filePath.replace(/\\/g, '/').toLowerCase(), t);
-        }
-      }
-      const matchedIds: string[] = [];
-      const newlyAddedTracks: Track[] = [];
-      const seen = new Set<string>();
-      for (let idx = 0; idx < result.entries.length; idx++) {
-        const entry = result.entries[idx];
-        const norm = entry.path.replace(/\\/g, '/').toLowerCase();
-        let track = byPath.get(norm);
-        if (!track) {
-          const fallbackTitle = (entry.path.split(/[/\\]/).pop() || 'Unknown Title').replace(/\.[^.]+$/, '');
-          track = {
-            id: `m3u_${Date.now()}_${idx}`,
-            title: entry.title || fallbackTitle,
-            artist: entry.artist || 'Unknown Artist',
-            album: 'Unknown Album',
-            genre: 'Unknown',
-            duration: entry.duration || 0,
-            audioUrl: '',
-            filePath: entry.path,
-            rating: 0,
-            playCount: 0,
-            dateAdded: new Date().toISOString(),
-          };
-          byPath.set(norm, track);
-          newlyAddedTracks.push(track);
-        }
-        if (!seen.has(track.id)) {
-          seen.add(track.id);
-          matchedIds.push(track.id);
-        }
-      }
-      if (newlyAddedTracks.length > 0) {
-        setTracks(prev => [...prev, ...newlyAddedTracks]);
-        void enrichTracksFromDisk(newlyAddedTracks);
-      }
-      const usedNames = new Set(playlistsRef.current.map(p => p.name.toLowerCase()));
-      let uniqueName = result.name;
-      let suffix = 2;
-      while (usedNames.has(uniqueName.toLowerCase())) {
-        uniqueName = `${result.name} (${suffix++})`;
-      }
-      const newPl: Playlist = {
-        id: `pl_${Date.now()}`,
-        name: uniqueName,
-        systemType: 'user',
-        trackIds: matchedIds,
-      };
-      setPlaylists(prev => [...prev, newPl]);
-      setSelectedPlaylistId(newPl.id);
-      setSelectedDevice(null);
+      await importM3uPlaylists([result]);
     } catch (e) {
       console.error('Failed to import M3U playlist:', e);
+      window.alert('Failed to import playlist file.');
     }
-  }, []);
+  }, [importM3uPlaylists]);
 
   const handleReorderPlaylists = useCallback((reordered: Playlist[]) => {
     setPlaylists(reordered);
@@ -4259,6 +4449,62 @@ function hashString(str: string): string {
     await exportPlaylistToDesktopCsv(plName, displayTracks, visibleColumns);
   }, [selectedDevice, playlists, selectedPlaylistId, displayTracks, visibleColumns]);
 
+  // Mini Player state (self-contained for easy rollback)
+  const [isMiniPlayer, setIsMiniPlayer] = useState(false);
+  const [miniPlayerAlwaysOnTop, setMiniPlayerAlwaysOnTopState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('classitunes_miniplayer_always_on_top') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
+  const handleToggleMiniPlayer = useCallback(async () => {
+    if (!isMiniPlayer) {
+      setIsMiniPlayer(true);
+      await enterMiniPlayerWindow(miniPlayerAlwaysOnTop);
+    } else {
+      await exitMiniPlayerWindow();
+      setIsMiniPlayer(false);
+    }
+  }, [isMiniPlayer, miniPlayerAlwaysOnTop]);
+
+  const handleToggleMiniPlayerAlwaysOnTop = useCallback(async () => {
+    const next = !miniPlayerAlwaysOnTop;
+    setMiniPlayerAlwaysOnTopState(next);
+    try {
+      localStorage.setItem('classitunes_miniplayer_always_on_top', String(next));
+    } catch {}
+    await setMiniPlayerAlwaysOnTop(next);
+  }, [miniPlayerAlwaysOnTop]);
+
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        void handleToggleMiniPlayer();
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  }, [handleToggleMiniPlayer]);
+
+  if (isMiniPlayer) {
+    return (
+      <MiniPlayer
+        currentTrack={currentTrack}
+        isPlaying={isPlaying}
+        onTogglePlay={togglePlay}
+        onNextTrack={handleNextTrack}
+        onPrevTrack={handlePrevTrack}
+        theme={theme}
+        alwaysOnTop={miniPlayerAlwaysOnTop}
+        onToggleAlwaysOnTop={() => void handleToggleMiniPlayerAlwaysOnTop()}
+        onExitMiniPlayer={() => void handleToggleMiniPlayer()}
+      />
+    );
+  }
+
   return (
     <div 
       onDragOver={handleDragOverApp}
@@ -4276,6 +4522,7 @@ function hashString(str: string): string {
         onTogglePlay={togglePlay}
         onNextTrack={handleNextTrack}
         onPrevTrack={handlePrevTrack}
+        onToggleMiniPlayer={() => void handleToggleMiniPlayer()}
         viewMode={viewMode}
         onViewModeChange={setViewMode}
         searchQuery={searchQuery}

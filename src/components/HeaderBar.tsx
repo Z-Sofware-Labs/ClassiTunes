@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   Play, Pause, SkipBack, SkipForward, Volume2, VolumeX,
   Search, Sliders, Shuffle, Repeat, Repeat1, Star,
-  Sun, Moon, Minus, Square, X, Disc, List, LayoutGrid, RefreshCw, XCircle
+  Sun, Moon, Minus, Square, X, Disc, List, LayoutGrid, RefreshCw, XCircle, PictureInPicture2
 } from 'lucide-react';
 import { Track, ViewMode } from '../types';
 import { audioEngine } from '../services/audioEngine';
@@ -45,6 +45,7 @@ interface HeaderBarProps {
   onUpdateRating: (trackId: string, rating: number) => void;
   theme?: 'dark' | 'light';
   onToggleTheme?: () => void;
+  onToggleMiniPlayer?: () => void;
   deviceSyncProgress?: DeviceSyncProgressInfo | null;
   importProgress?: LibraryImportProgressInfo | null;
   isImporting?: boolean;
@@ -71,6 +72,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onUpdateRating,
   theme = 'dark',
   onToggleTheme,
+  onToggleMiniPlayer,
   deviceSyncProgress,
   importProgress,
   isImporting,
@@ -331,43 +333,56 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             {/* Center: Blank Spacer */}
             <div className="flex-1" />
 
-            {/* Right: Windows-style controls fallback */}
-            {!isMac && isAppWindow && (
-              <div className="flex items-center gap-1" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+            {/* Right: Mini Player toggle + Windows/Linux window controls */}
+            <div className="flex items-center gap-1" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+              {onToggleMiniPlayer && (
                 <button
                   type="button"
-                  onClick={handleMinimize}
-                  className={`p-1 rounded hover:bg-white/10 dark:hover:bg-white/10 ${isLight ? 'text-white font-bold' : 'text-gray-400'}`}
-                  title="Minimize"
+                  onClick={onToggleMiniPlayer}
+                  className={`p-1 rounded hover:bg-white/10 dark:hover:bg-white/10 cursor-pointer ${isLight ? 'text-white font-bold' : 'text-gray-400 hover:text-cyan-400'}`}
+                  title="Switch to Mini Player (Ctrl+Shift+M)"
+                  id="titlebar-miniplayer-btn"
                 >
-                  <Minus className="w-3 h-3" />
+                  <PictureInPicture2 className="w-3 h-3" />
                 </button>
-                <button
-                  type="button"
-                  onClick={handleMaximize}
-                  className={`p-1 rounded hover:bg-white/10 dark:hover:bg-white/10 ${isLight ? 'text-white font-bold' : 'text-gray-400'}`}
-                  title={isMaximized ? 'Restore Down' : 'Maximize'}
-                  id="titlebar-maximize-btn-win"
-                >
-                  {isMaximized ? (
-                    <svg className="w-2.5 h-2.5" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2">
-                      <path d="M3 3V1H9V7H7" />
-                      <rect x="1" y="3" width="6" height="6" />
-                    </svg>
-                  ) : (
-                    <Square className="w-2.5 h-2.5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleClose}
-                  className={`p-1 rounded hover:bg-red-500 hover:text-white ${isLight ? 'text-white font-bold' : 'text-gray-400'}`}
-                  title="Close"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            )}
+              )}
+              {!isMac && isAppWindow && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleMinimize}
+                    className={`p-1 rounded hover:bg-white/10 dark:hover:bg-white/10 ${isLight ? 'text-white font-bold' : 'text-gray-400'}`}
+                    title="Minimize"
+                  >
+                    <Minus className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleMaximize}
+                    className={`p-1 rounded hover:bg-white/10 dark:hover:bg-white/10 ${isLight ? 'text-white font-bold' : 'text-gray-400'}`}
+                    title={isMaximized ? 'Restore Down' : 'Maximize'}
+                    id="titlebar-maximize-btn-win"
+                  >
+                    {isMaximized ? (
+                      <svg className="w-2.5 h-2.5" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2">
+                        <path d="M3 3V1H9V7H7" />
+                        <rect x="1" y="3" width="6" height="6" />
+                      </svg>
+                    ) : (
+                      <Square className="w-2.5 h-2.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClose}
+                    className={`p-1 rounded hover:bg-red-500 hover:text-white ${isLight ? 'text-white font-bold' : 'text-gray-400'}`}
+                    title="Close"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           {/* Top Brushed Highlight line */}

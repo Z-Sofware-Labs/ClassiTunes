@@ -166,6 +166,156 @@ export async function tauriSetAlwaysOnTop(onTop: boolean): Promise<boolean> {
 }
 
 // Restore & save window position and size for Tauri runtime
+// Mini Player window state guard (isolated so Mini Player can be easily rolled back)
+let miniPlayerWindowActive = false;
+let savedPreMiniBounds: { x?: number; y?: number; width: number; height: number; isMaximized: boolean } | null = null;
+
+async function getTauriCurrentWindow(): Promise<any | null> {
+  if (typeof window === 'undefined') return null;
+  if (!((window as any).__TAURI__ || (window as any).__TAURI_INTERNALS__ || (window as any).__TAURI_METADATA__)) {
+    return null;
+  }
+  try {
+    if ((window as any).__TAURI__?.window?.getCurrentWindow) {
+      return (window as any).__TAURI__.window.getCurrentWindow();
+    }
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    return getCurrentWindow();
+  } catch {
+    return null;
+  }
+}
+
+export async function enterMiniPlayerWindow(alwaysOnTop = true): Promise<void> {
+  miniPlayerWindowActive = true;
+  const winObj = await getTauriCurrentWindow();
+  if (!winObj) return;
+  try {
+    const dpi = await import('@tauri-apps/api/dpi');
+    const isMax = typeof winObj.isMaximized === 'function' ? await winObj.isMaximized() : false;
+    const size = typeof winObj.innerSize === 'function' ? await winObj.innerSize() : null;
+    const pos = typeof winObj.innerPosition === 'function' ? await winObj.innerPosition() : null;
+    if (size && size.width >= 600 && size.height >= 400) {
+      savedPreMiniBounds = {
+        x: pos?.x,
+        y: pos?.y,
+        width: size.width,
+        height: size.height,
+        isMaximized: isMax,
+      };
+    } else if (!savedPreMiniBounds) {
+      savedPreMiniBounds = { width: 1000, height: 600, isMaximized: isMax };
+    }
+
+    if (isMax && typeof winObj.unmaximize === 'function') {
+      await winObj.unmaximize();
+    }
+    if (typeof winObj.setMinSize === 'function') {
+      await winObj.setMinSize(new dpi.LogicalSize(360, 76));
+    }
+    if (typeof winObj.setSize === 'function') {
+      await winObj.setSize(new dpi.LogicalSize(468, 82));
+    }
+    // Restore saved Mini Player position if it falls on an active monitor
+    try {
+      const savedMini = localStorage.getItem('classitunes_miniplayer_pos');
+      if (savedMini && typeof winObj.setPosition === 'function') {
+        const { x, y } = JSON.parse(savedMini);
+        if (typeof x === 'number' && typeof y === 'number') {
+          let isVisible = true;
+          if (typeof winObj.availableMonitors === 'function') {
+            const monitors = await winObj.availableMonitors();
+            if (Array.isArray(monitors) && monitors.length > 0) {
+              isVisible = monitors.some((m: any) => {
+                const mx = m.position?.x ?? 0;
+                const my = m.position?.y ?? 0;
+                const mw = m.size?.width ?? 0;
+                const mh = m.size?.height ?? 0;
+                return x >= mx - 100 && x < mx + mw - 40 && y >= my - 20 && y < my + mh - 40;
+              });
+            }
+          }
+          if (isVisible) {
+            await winObj.setPosition(new dpi.PhysicalPosition(x, y));
+          }
+        }
+      }
+    } catch {}
+    if (typeof winObj.setResizable === 'function') {
+      await winObj.setResizable(false);
+    }
+    if (typeof winObj.setAlwaysOnTop === 'function') {
+      await winObj.setAlwaysOnTop(alwaysOnTop);
+    }
+  } catch (e) {
+    console.warn('enterMiniPlayerWindow notice:', e);
+  }
+}
+
+export async function exitMiniPlayerWindow(): Promise<void> {
+  const winObj = await getTauriCurrentWindow();
+  try {
+    if (winObj) {
+      // Save the Mini Player's latest position before expanding back
+      try {
+        const miniPos = typeof winObj.innerPosition === 'function' ? await winObj.innerPosition() : null;
+        if (miniPos && typeof miniPos.x === 'number' && typeof miniPos.y === 'number') {
+          localStorage.setItem('classitunes_miniplayer_pos', JSON.stringify({ x: miniPos.x, y: miniPos.y }));
+        }
+      } catch {}
+      const dpi = await import('@tauri-apps/api/dpi');
+      if (typeof winObj.setAlwaysOnTop === 'function') {
+        await winObj.setAlwaysOnTop(false);
+      }
+      if (typeof winObj.setResizable === 'function') {
+        await winObj.setResizable(true);
+      }
+      if (typeof winObj.setMinSize === 'function') {
+        await winObj.setMinSize(new dpi.LogicalSize(800, 560));
+      }
+
+      const bounds = savedPreMiniBounds;
+      if (bounds) {
+        if (typeof winObj.setSize === 'function') {
+          await winObj.setSize(new dpi.PhysicalSize(bounds.width, bounds.height));
+        }
+        if (bounds.x !== undefined && bounds.y !== undefined && typeof winObj.setPosition === 'function') {
+          await winObj.setPosition(new dpi.PhysicalPosition(bounds.x, bounds.y));
+        }
+        if (bounds.isMaximized && typeof winObj.maximize === 'function') {
+          await winObj.maximize();
+        }
+      } else if (typeof winObj.setSize === 'function') {
+        await winObj.setSize(new dpi.LogicalSize(1000, 600));
+      }
+    }
+  } catch (e) {
+    console.warn('exitMiniPlayerWindow notice:', e);
+  } finally {
+    miniPlayerWindowActive = false;
+  }
+}
+
+export async function setMiniPlayerAlwaysOnTop(alwaysOnTop: boolean): Promise<void> {
+  const winObj = await getTauriCurrentWindow();
+  if (!winObj || typeof winObj.setAlwaysOnTop !== 'function') return;
+  try {
+    await winObj.setAlwaysOnTop(alwaysOnTop);
+  } catch (e) {
+    console.warn('setMiniPlayerAlwaysOnTop notice:', e);
+  }
+}
+
+export async function tauriStartDragging(): Promise<void> {
+  const winObj = await getTauriCurrentWindow();
+  if (!winObj || typeof winObj.startDragging !== 'function') return;
+  try {
+    await winObj.startDragging();
+  } catch {
+    // Ignore on non-Tauri or unsupported platforms
+  }
+}
+
 export async function setupWindowStatePersistence(): Promise<void> {
   if (typeof window === 'undefined') return;
 
@@ -187,7 +337,7 @@ export async function setupWindowStatePersistence(): Promise<void> {
             const { x, y, width, height, isMaximized } = JSON.parse(saved);
             const dpi = await import('@tauri-apps/api/dpi');
 
-            if (width && height && typeof winObj.setSize === 'function') {
+            if (width && height && width >= 700 && height >= 480 && typeof winObj.setSize === 'function') {
               await winObj.setSize(new dpi.PhysicalSize(width, height));
             }
 
@@ -238,10 +388,16 @@ export async function setupWindowStatePersistence(): Promise<void> {
           clearTimeout(timer);
           timer = setTimeout(async () => {
             try {
+              const pos = typeof winObj.innerPosition === 'function' ? await winObj.innerPosition() : null;
+              if (miniPlayerWindowActive) {
+                if (pos && typeof pos.x === 'number' && typeof pos.y === 'number') {
+                  localStorage.setItem('classitunes_miniplayer_pos', JSON.stringify({ x: pos.x, y: pos.y }));
+                }
+                return;
+              }
               const isMax = typeof winObj.isMaximized === 'function' ? await winObj.isMaximized() : false;
               const size = typeof winObj.innerSize === 'function' ? await winObj.innerSize() : null;
-              const pos = typeof winObj.innerPosition === 'function' ? await winObj.innerPosition() : null;
-              if (size && pos) {
+              if (size && pos && size.width >= 700 && size.height >= 480) {
                 localStorage.setItem(
                   'classitunes_window_bounds',
                   JSON.stringify({
