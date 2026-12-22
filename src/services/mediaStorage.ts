@@ -445,6 +445,22 @@ function registerArtworkReference(aliasKey: string, url: string, owned = false):
   return resourceKey;
 }
 
+/**
+ * Build an artist-scoped album cache key so distinct albums sharing a common
+ * title (e.g. "Greatest Hits" by multiple artists) never collide in the
+ * shared artwork cache.
+ */
+export function getAlbumArtworkCacheKey(
+  album?: string | null,
+  albumArtist?: string | null,
+  artist?: string | null,
+): string {
+  const normAlbum = (album || '').trim().toLowerCase();
+  if (!normAlbum || normAlbum === 'unknown album') return '';
+  const normArtist = (albumArtist || artist || '').trim().toLowerCase();
+  return `album::${normArtist}|#|${normAlbum}`;
+}
+
 export function getCachedArtwork(albumOrTrackKey: string): string | undefined {
   return globalArtworkCache.get(albumOrTrackKey);
 }
@@ -656,7 +672,7 @@ export async function hydrateTrackMedia(track: any): Promise<any> {
   }
 
   // 2. Rehydrate artwork (check in-memory cache first for instantaneous return)
-  const albumKey = (track.album || '').trim().toLowerCase();
+  const albumKey = getAlbumArtworkCacheKey(track.album, track.albumArtist, track.artist);
   if (globalArtworkCache.has(track.id)) {
     updatedTrack.coverUrl = globalArtworkCache.get(track.id);
   } else if (albumKey && globalArtworkCache.has(albumKey)) {

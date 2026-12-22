@@ -7,7 +7,7 @@ import {
 import { Playlist, Track } from '../types';
 import { platformInfo } from '../utils/platform';
 import { isTauri, pickTauriFiles, pickTauriDirectory, scanTauriDirectory, readTauriMusicMetadata, resolveNativeCoverUrlSync, Mp3Device } from '../utils/tauriWindow';
-import { getArtwork, getCachedArtwork, getMediaFile, setCachedArtwork } from '../services/mediaStorage';
+import { getArtwork, getCachedArtwork, getMediaFile, setCachedArtwork, getAlbumArtworkCacheKey } from '../services/mediaStorage';
 import { beginPlaylistDragIntent } from '../utils/customDrag';
 
 interface SidebarProps {
@@ -183,7 +183,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Display artwork strictly for the currently playing track
   const displayTrack = currentTrack || null;
   const isDisplayTrackPlaying = !!displayTrack && !!isPlaying;
-  const albumKey = (displayTrack?.album || '').trim().toLowerCase();
+  const albumKey = getAlbumArtworkCacheKey(displayTrack?.album, displayTrack?.albumArtist, displayTrack?.artist);
   
   // Resolve artwork instantly from track, ID cache, or album cache
   const rawCoverUrl = displayTrack?.coverUrl || (displayTrack ? getCachedArtwork(displayTrack.id) || (albumKey ? getCachedArtwork(albumKey) : undefined) : undefined);

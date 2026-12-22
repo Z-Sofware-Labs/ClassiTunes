@@ -17,7 +17,7 @@ import { isInternalDragActive, resetDragCursor, CUSTOM_DROP_PLAYLIST_EVENT, CUST
 import { ContextMenu, ContextMenuState } from './components/ContextMenu';
 import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, listConnectedDevices, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, convertWmaToM4a, installFfmpeg, SyncProgressEvent } from './utils/tauriWindow';
 import { platformInfo } from './utils/platform';
-import { hydrateTrackMedia, saveTracksMetadata, getTracksMetadata, deleteMediaFile, clearAllMediaStorage, getCachedArtwork, setCachedArtwork, clearCachedArtwork, dataURLtoBlob, saveMediaFile, savePlaybackMetadata, getAllPlaybackMetadata, deletePlaybackMetadata, trimArtworkBlobs, internTrackStrings, extractPlaybackMetadataFromTracks } from './services/mediaStorage';
+import { hydrateTrackMedia, saveTracksMetadata, getTracksMetadata, deleteMediaFile, clearAllMediaStorage, getCachedArtwork, setCachedArtwork, clearCachedArtwork, getAlbumArtworkCacheKey, dataURLtoBlob, saveMediaFile, savePlaybackMetadata, getAllPlaybackMetadata, deletePlaybackMetadata, trimArtworkBlobs, internTrackStrings, extractPlaybackMetadataFromTracks } from './services/mediaStorage';
 import { Upload, Music, Disc, X } from 'lucide-react';
 
 // Lazy-loaded dialogs and views to reduce initial bundle size, memory footprint, and startup latency
@@ -516,9 +516,9 @@ export default function App() {
             : t.coverUrl;
           if (resolvedCover) {
             setCachedArtwork(t.id, resolvedCover);
-            const albumName = (meta.album || t.album || '').trim().toLowerCase();
-            if (albumName && albumName !== 'unknown album') {
-              setCachedArtwork(albumName, resolvedCover);
+            const albumKey = getAlbumArtworkCacheKey(meta.album || t.album, meta.albumArtist || t.albumArtist, meta.artist || t.artist);
+            if (albumKey) {
+              setCachedArtwork(albumKey, resolvedCover);
             }
           }
           updates.set(t.id, {
@@ -644,7 +644,10 @@ export default function App() {
           genre: t.genre,
           trackNumber: t.trackNumber,
           year: t.year,
-          coverUrl: t.coverUrl || getCachedArtwork(t.id) || (t.album ? getCachedArtwork(t.album.trim().toLowerCase()) : undefined),
+          coverUrl: t.coverUrl || getCachedArtwork(t.id) || (() => {
+            const k = getAlbumArtworkCacheKey(t.album, t.albumArtist, t.artist);
+            return k ? getCachedArtwork(k) : undefined;
+          })(),
           lyrics: t.lyrics,
           comments: t.comments,
           duration: t.duration,
@@ -1010,7 +1013,7 @@ export default function App() {
               const hydratedTrack = resolvedCover && resolvedCover !== interned.coverUrl ? { ...interned, coverUrl: resolvedCover } : interned;
               if (resolvedCover) {
                 setCachedArtwork(t.id, resolvedCover);
-                const albumKey = (t.album || '').trim().toLowerCase();
+                const albumKey = getAlbumArtworkCacheKey(t.album, t.albumArtist, t.artist);
                 if (albumKey && !getCachedArtwork(albumKey)) {
                   setCachedArtwork(albumKey, resolvedCover);
                 }
@@ -1043,13 +1046,14 @@ export default function App() {
         const albumsWithCover = new Set<string>();
         for (const t of restoredTracks) {
           if (t.coverUrl) {
-            albumsWithCover.add((t.album || '').trim().toLowerCase());
+            const k = getAlbumArtworkCacheKey(t.album, t.albumArtist, t.artist);
+            if (k) albumsWithCover.add(k);
           }
         }
         const repTracksByAlbum = new Map<string, Track>();
         for (const t of restoredTracks) {
           if (!t.coverUrl && t.filePath && !t.id.startsWith('demo_') && !t.id.startsWith('sample_')) {
-            const key = (t.album || '').trim().toLowerCase() || t.id;
+            const key = getAlbumArtworkCacheKey(t.album, t.albumArtist, t.artist) || t.id;
             if (!albumsWithCover.has(key) && !repTracksByAlbum.has(key) && !attemptedBackfills.has(key)) {
               repTracksByAlbum.set(key, t);
             }
@@ -1100,7 +1104,7 @@ export default function App() {
                 let changed = false;
                 const next = prev.map(t => {
                   if (t.coverUrl) return t;
-                  const key = (t.album || '').trim().toLowerCase() || t.id;
+                  const key = getAlbumArtworkCacheKey(t.album, t.albumArtist, t.artist) || t.id;
                   const backfilled = albumCoverMap.get(key);
                   if (backfilled) {
                     changed = true;
@@ -1661,13 +1665,15 @@ export default function App() {
       setAlbumPlayQueue(queue);
     }
     // 0. Instantly resolve cover artwork from memory cache or sibling tracks from same album
-    const albumKey = (track.album || '').trim().toLowerCase();
+    const albumKey = getAlbumArtworkCacheKey(track.album, track.albumArtist, track.artist);
     let cachedArt = track.coverUrl || getCachedArtwork(track.id) || (albumKey ? getCachedArtwork(albumKey) : undefined);
     
-    // Check if another loaded track with the same album has a valid coverUrl
+    // Check if another loaded track from the same artist + album has a valid coverUrl
     if (!cachedArt && albumKey) {
       // Search current mergedTracks (base + playbackMeta) for sibling artwork without invalidating playTrack identity
-      const sibling = mergedTracksRef.current.find(t => (t.album || '').trim().toLowerCase() === albumKey && t.coverUrl);
+      const sibling = mergedTracksRef.current.find(
+        t => getAlbumArtworkCacheKey(t.album, t.albumArtist, t.artist) === albumKey && t.coverUrl
+      );
       if (sibling?.coverUrl) {
         cachedArt = sibling.coverUrl;
         setCachedArtwork(albumKey, cachedArt);
@@ -2658,7 +2664,7 @@ function hashString(str: string): string {
             clearCachedArtwork();
             if (freshCoverUrl) {
               setCachedArtwork(cleanTrack.id, freshCoverUrl);
-              const albumKey = (updatedTrack.album || '').trim().toLowerCase();
+              const albumKey = getAlbumArtworkCacheKey(updatedTrack.album, updatedTrack.albumArtist, updatedTrack.artist);
               if (albumKey) setCachedArtwork(albumKey, freshCoverUrl);
             }
           }
@@ -3565,7 +3571,7 @@ function hashString(str: string): string {
             const trackId = existingTrackForPath?.id || `track_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
             if (finalCoverUrl) {
               setCachedArtwork(trackId, finalCoverUrl);
-              const albumKey = finalAlbum.trim().toLowerCase();
+              const albumKey = getAlbumArtworkCacheKey(finalAlbum, nativeMeta?.albumArtist, finalArtist);
               if (albumKey && !getCachedArtwork(albumKey)) {
                 setCachedArtwork(albumKey, finalCoverUrl);
               }
