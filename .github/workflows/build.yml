@@ -9,9 +9,14 @@ on:
       - main
   workflow_dispatch:
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build (${{ matrix.platform }})
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Release v')
     strategy:
       fail-fast: false
       matrix:
