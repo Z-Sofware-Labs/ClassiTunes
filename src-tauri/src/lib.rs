@@ -3062,23 +3062,29 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|_app| {
-            #[cfg(target_os = "linux")]
-            {
-                use tauri::Manager;
-                if let Some(window) = _app.get_webview_window("main") {
+            use tauri::Manager;
+            let target_window = _app.get_webview_window("main")
+                .or_else(|| _app.webview_windows().into_values().next());
+            if let Some(window) = target_window {
+                #[cfg(target_os = "linux")]
+                {
                     let _ = window.set_decorations(true);
                 }
-            }
-            #[cfg(target_os = "windows")]
-            {
-                use tauri::Manager;
-                let target_window = _app.get_webview_window("main")
-                    .or_else(|| _app.webview_windows().into_values().next());
-                if let Some(window) = target_window {
+                #[cfg(target_os = "windows")]
+                {
                     windows_taskbar::init_windows_taskbar_thumbnail(&window, _app.handle().clone());
                 }
+                // Frontend setupWindowStatePersistence() restores saved bounds and calls window.show()
+                // so the window appears directly at its saved position without jumping. Keep a 1.5s
+                // safety fallback so the window can never stay hidden if frontend init is delayed.
+                let fallback_win = window.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    if !fallback_win.is_visible().unwrap_or(false) {
+                        let _ = fallback_win.show();
+                    }
+                });
             }
             Ok(())
         })

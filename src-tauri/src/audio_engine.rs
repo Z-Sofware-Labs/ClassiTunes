@@ -241,7 +241,7 @@ impl DeckDecoder {
         let resolved_path = crate::mp3_device::resolve_device_or_local_file_path(file_path)?;
         let path = Path::new(&resolved_path);
         let file = File::open(path).map_err(|e| format!("Failed to open audio file: {e}"))?;
-        let mss_opts = MediaSourceStreamOptions { buffer_len: 128 * 1024 };
+        let mss_opts = MediaSourceStreamOptions { buffer_len: 512 * 1024 };
         let mss = MediaSourceStream::new(Box::new(file), mss_opts);
 
         let mut hint = Hint::new();
@@ -466,9 +466,9 @@ impl DeckDecoder {
 
     /// Pull next stereo frame at output_sample_rate using fractional linear interpolation if rates differ or speed != 1.0
     fn next_frame(&mut self, output_sample_rate: u32, speed: f64) -> Option<(f32, f32)> {
-        // Keep a deep cushion in the FIFO so OS context-switching never starves audio
-        if self.fifo.len() < 16384 && !self.eof {
-            let _ = self.refill_fifo(32768);
+        // Keep a deep cushion in the FIFO so OS context-switching or brief disk stalls never starve audio
+        if self.fifo.len() < 24576 && !self.eof {
+            let _ = self.refill_fifo(49152);
         }
 
         let speed = if speed > 0.05 { speed } else { 1.0 };
@@ -857,22 +857,21 @@ fn get_engine_state() -> Result<&'static Arc<Mutex<EngineSharedState>>, String> 
                             while !stream_error_flag.load(std::sync::atomic::Ordering::SeqCst) {
                                 std::thread::sleep(std::time::Duration::from_millis(250));
 
-                                // Proactive device migration: Check if a refresh was explicitly requested (e.g. from frontend navigator.mediaDevices.ondevicechange)
-                                if DEVICE_REFRESH_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                                    eprintln!("[NativeAudioEngine] Output device refresh triggered by signal");
-                                    break;
-                                }
+                                // Proactive device migration: when frontend signals `devicechange`, verify the
+                                // default output device actually changed before tearing down the active stream.
+                                // This prevents spurious USB/webcam/HDMI `devicechange` events from causing
+                                // mid-track audio pauses while preserving immediate Bluetooth auto-switching.
+                                let refresh_signaled = DEVICE_REFRESH_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst);
 
                                 // Periodic device check: every ~1s while playing (4 * 250ms),
                                 // or every ~3s while paused/idle (12 * 250ms) to reduce idle WASAPI wakeups.
-                                // Explicit DEVICE_REFRESH_REQUESTED signals still react within 250ms.
                                 poll_counter = poll_counter.wrapping_add(1);
                                 let check_interval = if ATOMIC_PAUSED.load(std::sync::atomic::Ordering::Relaxed) {
                                     12
                                 } else {
                                     4
                                 };
-                                if poll_counter % check_interval == 0 {
+                                if refresh_signaled || poll_counter % check_interval == 0 {
                                     if let Some(new_dev) = cpal::default_host().default_output_device() {
                                         if let Ok(new_name) = new_dev.name() {
                                             if !new_name.is_empty() && new_name != current_device_name {

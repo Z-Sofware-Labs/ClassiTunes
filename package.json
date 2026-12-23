@@ -1,7 +1,7 @@
 {
   "name": "classitunes",
   "private": true,
-  "version": "2.4.2",
+  "version": "2.4.3",
   "author": "Z Software Labs",
   "type": "module",
   "scripts": {

@@ -186,6 +186,90 @@ async function getTauriCurrentWindow(): Promise<any | null> {
   }
 }
 
+function isValidWindowCoord(x: number, y: number): boolean {
+  return Number.isFinite(x) && Number.isFinite(y) && x > -10000 && y > -10000 && x < 50000 && y < 50000;
+}
+
+async function getWindowPosition(winObj: any): Promise<{ x: number; y: number } | null> {
+  try {
+    if (typeof winObj.outerPosition === 'function') {
+      const p = await winObj.outerPosition();
+      if (p && typeof p.x === 'number' && typeof p.y === 'number') return p;
+    }
+  } catch {}
+  try {
+    if (typeof winObj.innerPosition === 'function') {
+      const p = await winObj.innerPosition();
+      if (p && typeof p.x === 'number' && typeof p.y === 'number') return p;
+    }
+  } catch {}
+  return null;
+}
+
+async function clampPositionToMonitors(
+  winObj: any,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): Promise<{ x: number; y: number } | null> {
+  try {
+    let monitors: any[] = [];
+    if (typeof winObj.availableMonitors === 'function') {
+      const list = await winObj.availableMonitors();
+      if (Array.isArray(list)) monitors = list;
+    }
+    if (monitors.length === 0 && typeof winObj.primaryMonitor === 'function') {
+      const primary = await winObj.primaryMonitor();
+      if (primary) monitors = [primary];
+    }
+
+    if (!isValidWindowCoord(x, y)) {
+      if (monitors[0]) {
+        const m = monitors[0];
+        const mx = m.position?.x ?? 0;
+        const my = m.position?.y ?? 0;
+        const mw = m.size?.width ?? 1280;
+        const mh = m.size?.height ?? 800;
+        return {
+          x: mx + Math.max(0, Math.floor((mw - width) / 2)),
+          y: my + Math.max(0, Math.floor((mh - height) / 2)),
+        };
+      }
+      return null;
+    }
+
+    if (monitors.length === 0) {
+      return { x, y };
+    }
+
+    const isVisibleOnAny = monitors.some((m: any) => {
+      const mx = m.position?.x ?? 0;
+      const my = m.position?.y ?? 0;
+      const mw = m.size?.width ?? 0;
+      const mh = m.size?.height ?? 0;
+      // Ensure at least 80px horizontally and 40px vertically of the window is on-screen
+      return x + width > mx + 80 && x < mx + mw - 80 && y + height > my + 40 && y < my + mh - 40;
+    });
+
+    if (isVisibleOnAny) {
+      return { x, y };
+    }
+
+    const primary = monitors[0];
+    const mx = primary.position?.x ?? 0;
+    const my = primary.position?.y ?? 0;
+    const mw = primary.size?.width ?? 1280;
+    const mh = primary.size?.height ?? 800;
+    return {
+      x: mx + Math.max(0, Math.floor((mw - width) / 2)),
+      y: my + Math.max(0, Math.floor((mh - height) / 2)),
+    };
+  } catch {
+    return isValidWindowCoord(x, y) ? { x, y } : null;
+  }
+}
+
 export async function enterMiniPlayerWindow(alwaysOnTop = true): Promise<void> {
   miniPlayerWindowActive = true;
   const winObj = await getTauriCurrentWindow();
@@ -193,12 +277,13 @@ export async function enterMiniPlayerWindow(alwaysOnTop = true): Promise<void> {
   try {
     const dpi = await import('@tauri-apps/api/dpi');
     const isMax = typeof winObj.isMaximized === 'function' ? await winObj.isMaximized() : false;
+    const isMin = typeof winObj.isMinimized === 'function' ? await winObj.isMinimized() : false;
     const size = typeof winObj.innerSize === 'function' ? await winObj.innerSize() : null;
-    const pos = typeof winObj.innerPosition === 'function' ? await winObj.innerPosition() : null;
-    if (size && size.width >= 600 && size.height >= 400) {
+    const pos = await getWindowPosition(winObj);
+    if (!isMin && size && size.width >= 600 && size.height >= 400) {
       savedPreMiniBounds = {
-        x: pos?.x,
-        y: pos?.y,
+        x: pos && isValidWindowCoord(pos.x, pos.y) ? pos.x : undefined,
+        y: pos && isValidWindowCoord(pos.x, pos.y) ? pos.y : undefined,
         width: size.width,
         height: size.height,
         isMaximized: isMax,
@@ -210,33 +295,33 @@ export async function enterMiniPlayerWindow(alwaysOnTop = true): Promise<void> {
     if (isMax && typeof winObj.unmaximize === 'function') {
       await winObj.unmaximize();
     }
+    if (platformInfo.isLinux && typeof winObj.setDecorations === 'function') {
+      await winObj.setDecorations(false);
+    }
     if (typeof winObj.setMinSize === 'function') {
-      await winObj.setMinSize(new dpi.LogicalSize(360, 76));
+      await winObj.setMinSize(new dpi.LogicalSize(340, 76));
     }
     if (typeof winObj.setSize === 'function') {
-      await winObj.setSize(new dpi.LogicalSize(468, 82));
+      await winObj.setSize(new dpi.LogicalSize(360, 84));
     }
-    // Restore saved Mini Player position if it falls on an active monitor
+    // Restore saved Mini Player position (clamped safely to an active monitor on all OSes)
     try {
       const savedMini = localStorage.getItem('classitunes_miniplayer_pos');
       if (savedMini && typeof winObj.setPosition === 'function') {
         const { x, y } = JSON.parse(savedMini);
         if (typeof x === 'number' && typeof y === 'number') {
-          let isVisible = true;
-          if (typeof winObj.availableMonitors === 'function') {
-            const monitors = await winObj.availableMonitors();
-            if (Array.isArray(monitors) && monitors.length > 0) {
-              isVisible = monitors.some((m: any) => {
-                const mx = m.position?.x ?? 0;
-                const my = m.position?.y ?? 0;
-                const mw = m.size?.width ?? 0;
-                const mh = m.size?.height ?? 0;
-                return x >= mx - 100 && x < mx + mw - 40 && y >= my - 20 && y < my + mh - 40;
-              });
-            }
+          const safe = await clampPositionToMonitors(winObj, x, y, 360, 84);
+          if (safe) {
+            await winObj.setPosition(new dpi.PhysicalPosition(safe.x, safe.y));
           }
-          if (isVisible) {
-            await winObj.setPosition(new dpi.PhysicalPosition(x, y));
+        }
+      } else if (typeof winObj.setPosition === 'function') {
+        // First time entering Mini Player: ensure current position is visible on an active monitor
+        const curPos = await getWindowPosition(winObj);
+        if (curPos) {
+          const safe = await clampPositionToMonitors(winObj, curPos.x, curPos.y, 360, 84);
+          if (safe && (safe.x !== curPos.x || safe.y !== curPos.y)) {
+            await winObj.setPosition(new dpi.PhysicalPosition(safe.x, safe.y));
           }
         }
       }
@@ -256,10 +341,11 @@ export async function exitMiniPlayerWindow(): Promise<void> {
   const winObj = await getTauriCurrentWindow();
   try {
     if (winObj) {
-      // Save the Mini Player's latest position before expanding back
+      // Save the Mini Player's latest valid (non-minimized) position before expanding back
       try {
-        const miniPos = typeof winObj.innerPosition === 'function' ? await winObj.innerPosition() : null;
-        if (miniPos && typeof miniPos.x === 'number' && typeof miniPos.y === 'number') {
+        const isMin = typeof winObj.isMinimized === 'function' ? await winObj.isMinimized() : false;
+        const miniPos = await getWindowPosition(winObj);
+        if (!isMin && miniPos && isValidWindowCoord(miniPos.x, miniPos.y)) {
           localStorage.setItem('classitunes_miniplayer_pos', JSON.stringify({ x: miniPos.x, y: miniPos.y }));
         }
       } catch {}
@@ -269,6 +355,9 @@ export async function exitMiniPlayerWindow(): Promise<void> {
       }
       if (typeof winObj.setResizable === 'function') {
         await winObj.setResizable(true);
+      }
+      if (platformInfo.isLinux && typeof winObj.setDecorations === 'function') {
+        await winObj.setDecorations(true);
       }
       if (typeof winObj.setMinSize === 'function') {
         await winObj.setMinSize(new dpi.LogicalSize(800, 560));
@@ -280,7 +369,10 @@ export async function exitMiniPlayerWindow(): Promise<void> {
           await winObj.setSize(new dpi.PhysicalSize(bounds.width, bounds.height));
         }
         if (bounds.x !== undefined && bounds.y !== undefined && typeof winObj.setPosition === 'function') {
-          await winObj.setPosition(new dpi.PhysicalPosition(bounds.x, bounds.y));
+          const safe = await clampPositionToMonitors(winObj, bounds.x, bounds.y, bounds.width, bounds.height);
+          if (safe) {
+            await winObj.setPosition(new dpi.PhysicalPosition(safe.x, safe.y));
+          }
         }
         if (bounds.isMaximized && typeof winObj.maximize === 'function') {
           await winObj.maximize();
@@ -330,10 +422,10 @@ export async function setupWindowStatePersistence(): Promise<void> {
       }
 
       if (winObj) {
-        // Restore saved bounds
-        const saved = localStorage.getItem('classitunes_window_bounds');
-        if (saved) {
-          try {
+        // Restore saved bounds before showing the window so there is no visible jump
+        try {
+          const saved = localStorage.getItem('classitunes_window_bounds');
+          if (saved) {
             const { x, y, width, height, isMaximized } = JSON.parse(saved);
             const dpi = await import('@tauri-apps/api/dpi');
 
@@ -342,44 +434,25 @@ export async function setupWindowStatePersistence(): Promise<void> {
             }
 
             if (x !== undefined && y !== undefined && typeof winObj.setPosition === 'function') {
-              let finalX = x;
-              let finalY = y;
-
-              // macOS Retina & multi-monitor safety: verify coordinates fall on an active monitor
-              if (platformInfo.isMacOS && typeof winObj.availableMonitors === 'function') {
-                try {
-                  const monitors = await winObj.availableMonitors();
-                  if (Array.isArray(monitors) && monitors.length > 0) {
-                    const isVisibleOnAnyMonitor = monitors.some((m: any) => {
-                      const pos = m.position;
-                      const size = m.size;
-                      return (
-                        finalX >= pos.x - 50 &&
-                        finalX < pos.x + size.width &&
-                        finalY >= pos.y - 50 &&
-                        finalY < pos.y + size.height
-                      );
-                    });
-
-                    // If disconnected or moved off-screen, reposition to primary monitor origin or center
-                    if (!isVisibleOnAnyMonitor && monitors[0]) {
-                      const primary = monitors[0];
-                      finalX = primary.position.x + Math.max(0, Math.floor((primary.size.width - (width || 1200)) / 2));
-                      finalY = primary.position.y + Math.max(0, Math.floor((primary.size.height - (height || 800)) / 2));
-                    }
-                  }
-                } catch (monErr) {
-                  console.warn('Monitor enumeration notice during macOS window restore:', monErr);
-                }
+              // Cross-platform multi-monitor & DPI safety: clamp off-screen or bogus coordinates
+              const safe = await clampPositionToMonitors(winObj, x, y, width || 1000, height || 600);
+              if (safe) {
+                await winObj.setPosition(new dpi.PhysicalPosition(safe.x, safe.y));
               }
-
-              await winObj.setPosition(new dpi.PhysicalPosition(finalX, finalY));
             }
 
             if (isMaximized && typeof winObj.maximize === 'function') {
               await winObj.maximize();
             }
-          } catch (err) {}
+          }
+        } catch (err) {
+          // Ignore malformed bounds
+        } finally {
+          if (typeof winObj.show === 'function') {
+            try {
+              await winObj.show();
+            } catch {}
+          }
         }
 
         // Debounced save listener
@@ -388,16 +461,17 @@ export async function setupWindowStatePersistence(): Promise<void> {
           clearTimeout(timer);
           timer = setTimeout(async () => {
             try {
-              const pos = typeof winObj.innerPosition === 'function' ? await winObj.innerPosition() : null;
+              const isMin = typeof winObj.isMinimized === 'function' ? await winObj.isMinimized() : false;
+              if (isMin) return;
+              const pos = await getWindowPosition(winObj);
+              if (!pos || !isValidWindowCoord(pos.x, pos.y)) return;
               if (miniPlayerWindowActive) {
-                if (pos && typeof pos.x === 'number' && typeof pos.y === 'number') {
-                  localStorage.setItem('classitunes_miniplayer_pos', JSON.stringify({ x: pos.x, y: pos.y }));
-                }
+                localStorage.setItem('classitunes_miniplayer_pos', JSON.stringify({ x: pos.x, y: pos.y }));
                 return;
               }
               const isMax = typeof winObj.isMaximized === 'function' ? await winObj.isMaximized() : false;
               const size = typeof winObj.innerSize === 'function' ? await winObj.innerSize() : null;
-              if (size && pos && size.width >= 700 && size.height >= 480) {
+              if (size && size.width >= 700 && size.height >= 480) {
                 localStorage.setItem(
                   'classitunes_window_bounds',
                   JSON.stringify({

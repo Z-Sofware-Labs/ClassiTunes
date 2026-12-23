@@ -71,7 +71,6 @@
     "fs:allow-video-meta-recursive",
     "fs:allow-public-read-recursive",
     "fs:allow-public-meta-recursive",
-    "window-state:default",
     "core:window:default",
     "core:window:allow-minimize",
     "core:window:allow-maximize",
@@ -85,6 +84,12 @@
     "core:window:allow-set-resizable",
     "core:window:allow-set-always-on-top",
     "core:window:allow-set-position",
+    "core:window:allow-outer-position",
+    "core:window:allow-is-minimized",
+    "core:window:allow-available-monitors",
+    "core:window:allow-primary-monitor",
+    "core:window:allow-show",
+    "core:window:allow-set-decorations",
     "updater:default",
     "process:default"
   ]
