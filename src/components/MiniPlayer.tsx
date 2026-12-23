@@ -301,9 +301,10 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
             />
           </div>
           <div className={`text-[10px] truncate ${isLight ? 'text-gray-600' : 'text-gray-400'}`}>
-            {currentTrack
-              ? `${currentTrack.artist || 'Unknown Artist'}${currentTrack.album ? ` — ${currentTrack.album}` : ''}`
-              : 'No track playing'}
+            <MarqueeText
+              text={currentTrack ? (currentTrack.artist || 'Unknown Artist') : 'No track playing'}
+              className="w-full"
+            />
           </div>
         </div>
 
