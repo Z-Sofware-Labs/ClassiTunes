@@ -6,6 +6,7 @@
 
   <p>
     <a href="#key-features">Features</a> •
+    <a href="#mini-player--native-desktop-integration">Mini Player & OS UI</a> •
     <a href="#hardware-device-synchronization">Device Sync</a> •
     <a href="#supported-audio-formats">Formats</a> •
     <a href="#device--os-compatibility">Compatibility</a> •
@@ -24,59 +25,73 @@
 
 ## Overview
 
-**ClassiTunes** brings the golden era of classic desktop jukeboxes into the modern era. Combining the clean aesthetic of classic interface layout and dark interface styling with high-performance native desktop capabilities, ClassiTunes offers local library indexing, gapless audio playback, a 10-band graphic equalizer, physical metadata tagging, smart playlist automation, and seamless hardware device synchronization (iPods, MP3 players, and Android DAPs).
+**ClassiTunes** brings the golden era of classic desktop jukeboxes into the modern era. Combining the familiar clarity of classic iTunes-inspired navigation with high-performance native desktop engineering, ClassiTunes delivers local library indexing for 10,000+ tracks, a native Rust audio engine, a 10-band graphic equalizer, direct physical metadata tagging, smart & M3U playlists, a floating Mini Player, and seamless hardware device synchronization (iPods, MP3 players, and Android DAPs).
 
-Available as a native desktop application powered by **Tauri v2** (ultra-lightweight Rust backend) with a zero-telemetry, 100% local-first design.
+Powered by **Tauri v2** (Rust + React 19), ClassiTunes is **100% local-first** with zero telemetry.
 
 ---
 
 ## Key Features
 
-### 🎵 High-Fidelity Audio Engine
-- **Cross-Platform Playback:** Gapless audio pipeline with high-precision seeking, customizable volume curves, shuffle, and single/all repeat modes.
-- **Audio Normalization:** Consistent perceived loudness across diverse tracks and masters.
-- **Adjustable Crossfading:** Seamless track transitions with configurable 1–12 second crossfade durations.
+### 🎵 High-Fidelity Native Audio Engine
+- **Native Rust Audio Pipeline (`Symphonia` + `CPAL`):** Gapless decoding and playback with high-precision seeking, custom volume curves, shuffle, and single/all repeat modes.
+- **Automatic Audio Device Switching:** Seamlessly follows OS output device changes (e.g., connecting or disconnecting Bluetooth headphones) without interrupting playback.
+- **Audio Normalization & Gain Boost:** Consistent perceived loudness across diverse masters, plus optional configurable dB audio gain boost.
+- **Adjustable Crossfading:** Smooth track transitions with configurable 1–12 second crossfade durations.
+- **Variable Playback Speed:** Adjust playback speed from `0.50x` to `2.00x` via the Status Bar or Controls menu.
 - **10-Band Graphic Equalizer:** 32 Hz to 16 kHz frequency control with pre-amp gain and 17 handcrafted presets (*Acoustic*, *Bass Booster*, *Rock*, *Classical*, *Electronic*, *Jazz*, *Vocal Booster*, and more).
-- **Interactive Visualizers:** Real-time audio spectrum analysis featuring *Classic Bars*, *Laser Wave*, *Frequency Ring*, and *Cosmic Particles*.
+- **Interactive Fullscreen Visualizers:** Real-time FFT spectrum visualizers featuring 5 modes: *Classic Bars*, *Laser Wave*, *Frequency Ring*, *Cosmic Particles*, and *Retro Grid*.
+- **Keep Awake During Playback:** Optional sleep prevention while music is actively playing.
+
+### 📁 Library Management, Playlists & Discovery
+- **Flexible Browsing Modes:** Switch between **Detailed List View** (customizable/reorderable sortable columns, star ratings, play counts, checkboxes) and **Album Grid View** (with optional alphabetical grouping and sort by Album, Artist, Year, or Genre).
+- **Live List View Density:** Adjust row spacing in real time under **Options → Appearance** (*Compact*, *Normal*, or *Cozy*), alongside **Dark**, **Light**, and **System Default** themes and a transparency toggle.
+- **Smart Multi-Word & Fuzzy Search:** Scoped to your active view, playlist, or connected device. Supports multi-word partial matching (e.g., `ikaw yeng` matches `Ikaw (2024) - Yeng`), diacritic-insensitive matching (`Celine` matches `Céline`), and apostrophe-agnostic matching (`dont` matches `don't`).
+- **Duplicate Finder:** Classic iTunes-style **View → Show Duplicate Items** (`Title + Artist`) and **Show Exact Duplicate Items** (`Title + Artist + Album`) with a one-click banner to return to all items.
+- **Smart Playlists & Playlist Folders:** Organize playlists into collapsible nested folders, or build rule-based Smart Playlists matching *All* or *Any* criteria (Artist, Genre, Rating, Year, Play Count, BPM, Format, Media Kind, Last Played, etc.).
+- **M3U / M3U8 Import & Export + CSV Export:** Import standard `.m3u` / `.m3u8` playlists with smart normalized track matching against your library, export playlists or entire playlist folders to `.m3u8`, or export any view to `.csv`.
+- **Disk Auto-Organizer & Drag-and-Drop:** Drag music files or entire folder trees directly into the window, and optionally auto-organize files into `<Music Directory>/<Artist>/<Album>/<TrackNumber> - <Title>.<ext>`.
+- **Large-Library Architecture (10,000+ tracks):** Virtualized list and grouped album grids, pre-indexed in-memory search, 360×360 cached artwork thumbnails scoped by artist + album (preventing cover art bleed across shared album titles like *"Greatest Hits"*), and a crash-safe binary snapshot + append-only journal database.
 
 ### 🏷️ Native Metadata & Tag Editor ("Get Info")
-- **Inspect & Edit Full ID3 & MP4 Metadata:** Modify Title, Artist, Album Artist, Album, Composer, Publisher, Year, Track Number & Total, Disc Number & Total, BPM, Genre, Media Kind, and Comments.
-- **Direct Physical Tag Writing:** 
-  - **MP3 & ADTS AAC:** ID3v2 tagging with embedded JPEG/PNG album art support.
-  - **M4A, M4B, MP4:** Native MP4 `ilst` atom tagging via Rust `mp4ameta`.
-  - **FLAC & OGG:** Native Vorbis comment tagging.
-- **Embedded Artwork Manager:** Extract, replace, paste, preview, or remove embedded track album art with automatic multi-size scaling.
-- **Lyrics Inspector:** Embedded synchronized and unsynchronized lyrics viewer and editor.
+- **Single & Batch Tag Editing:** Inspect and edit Title, Artist, Album Artist, Album, Composer, Publisher, Year, Track Number & Total, Disc Number & Total, BPM, Genre, Media Kind, Rating, and Comments.
+- **Direct Physical Tag Writing:**
+  - **MP3 & ADTS AAC:** ID3v2 tagging with embedded JPEG/PNG album art.
+  - **M4A, M4B, MP4:** Native MP4 `ilst` atom tagging via Rust `mp4ameta` (with clean audio-stream handoff so editing the currently playing track never causes audio glitches).
+  - **FLAC & OGG:** Native Vorbis comment tagging via `lofty`.
+- **Embedded Artwork & Lyrics Inspector:** Extract, replace, paste, preview, or remove embedded cover art, and view/edit embedded lyrics.
 
-### 📁 Library Management & Smart Playlists
-- **Multiple Browsing Modes:** Switch smoothly between **Detailed List View** (with sortable columns, star ratings, play counts) and **Album Grid View** with high-resolution artwork cards.
-- **Large-Library Architecture (10,000+ tracks):** Instant sub-millisecond filtering via in-memory search index, memoized state reducers, and high-performance virtual scrolling.
-- **Crash-Safe Journaled Database:** Combines atomic snapshot state (`library_db.bin`) with an append-only mutation journal (`library_journal.bin`) and auto-compaction.
-- **Scoped Context Search:** Conducting a search scopes dynamically to your active view (active playlist, smart playlist, folder, or connected device contents).
-- **Smart Rule-Based Playlists:** Create automated playlists matching "All" or "Any" conditions across artists, genres, star ratings, years, play counts, or custom keywords (e.g., *Top Rated Songs*, *90s Rock Favorites*).
-- **Disk Auto-Organizer:** Automatically organize audio files into standard hierarchical directories:
-  ```
-  <Music Directory>/<Artist>/<Album>/<TrackNumber> - <Title>.<ext>
-  ```
-- **Drag & Drop Import:** Drag music files or entire folder trees directly into the library window.
+---
+
+## Mini Player & Native Desktop Integration
+
+- **Classic Floating Mini Player (`Ctrl+Shift+M` / `Cmd+Shift+M`):**
+  - Compact `360 × 84` classic iTunes-inspired floating player with a scrolling Artist marquee LCD, playback controls, inline volume slider, and flash-free switching back to the main window.
+  - **Always on Top** pin toggle (automatically disabled with an explanatory tooltip on native Linux Wayland sessions where compositor policy restricts window pinning).
+  - Independent, multi-monitor-safe window position persistence so neither the Main Window nor Mini Player ever restores off-screen.
+- **Platform-Native Menu Bar:**
+  - **Windows:** Classic iTunes 6-style single-plane frameless title & menu bar (`File`, `Edit`, `View`, `Controls`, `Window`, `Help`) with centered title and instant zero-lag dropdown menus, plus **Windows Taskbar thumbnail playback controls**.
+  - **macOS:** Full native top Finder menu bar integration with native macOS traffic-light window controls.
+  - **Linux:** Automatically detects desktop environments with a top Global Menu bar (Zorin, KDE Plasma, MATE, Unity) and exports menus natively; on desktops without a global menu (GNOME, Cinnamon, Xfce, etc.), seamlessly uses the frameless single-plane layout.
+- **Built-in Auto-Updater:** Check for and install new GitHub releases directly from **Help → Check for Updates…** or **Options → Updates**.
 
 ---
 
 ## Hardware Device Synchronization
 
-ClassiTunes features a dedicated **Device Manager** modeled after classic desktop jukebox synchronizers, equipped with a segmented glass capacity meter (Audio, Other, Free, and Pending Sync).
+ClassiTunes includes a dedicated **Device Manager** modeled after classic desktop jukebox synchronizers, complete with a segmented capacity meter (*Audio*, *Other*, *Free*, and *Pending Sync*).
 
 - **Supported Device Types:**
   - **Apple iPods:** Full support for classic click-wheel and screenless iPods (Classic, Mini, Nano, Video, Shuffle). Parses and writes native binary `iTunesDB` with checksum hashes (`Hash58`/`Hash72`).
   - **Generic MP3 Players & DAPs:** Sony Walkman, SanDisk Sansa, FiiO, Shanling, Astell&Kern, Cowon, Rockbox, and generic USB mass storage drives.
-  - **Android Devices (MTP):** Direct MTP communication on Windows for seamless synchronization to internal phone storage or SD cards.
+  - **Android Devices (MTP):** Direct MTP communication on Windows (WPD COM) and GVFS/KIO/jmtpfs mounts on Linux for syncing to internal storage or SD cards.
 - **Smart Incremental Differential Sync:**
-  - **No Duplicate Songs:** Tracks are indexed by path and identity `(artist, title)`. Files will not be duplicated if paths or naming conventions vary slightly.
-  - **Zero-Waste Re-use:** Tracks already on the device with matching audio are skipped with 0 bytes transferred.
-  - **In-Place Tag Updates:** If a song's rating, tags, or album cover are modified in your library, ClassiTunes updates the tags on the device in-place without re-transcoding or re-copying the audio stream.
-  - **Mirror Sync:** Songs removed from your sync playlist or selection are pruned cleanly from the device.
-- **On-The-Fly Audio Transcoding:** Automatically convert high-res lossless FLAC, ALAC, WAV, or AAC to portable MP3 or AAC (128–320 kbps), with optional mono downmixing and 44.1 kHz downsampling.
-- **Scoped Device Search:** Search directly within the contents of connected devices in the "Device Contents" tab.
+  - **No Duplicate Songs:** Tracks are matched by path and identity `(artist, title)` to prevent duplicate copies.
+  - **Zero-Waste Re-use:** Matching tracks already on the device are skipped with 0 bytes transferred.
+  - **In-Place Tag Updates:** Updated ratings, tags, or album artwork are written in-place without re-copying or re-transcoding audio.
+  - **Mirror Sync:** Tracks removed from your sync selection are cleanly pruned from the device.
+- **On-The-Fly Audio Transcoding:** Automatically transcode lossless FLAC, ALAC, WAV, or high-bitrate files to portable MP3, AAC, or WAV (128–320 kbps), with optional mono downmixing, 44.1 kHz downsampling, and 500×500 artwork scaling.
+- **Scoped Device Search:** Search directly inside connected device contents from the **Device Contents** tab.
 
 ---
 
@@ -97,60 +112,46 @@ ClassiTunes features a dedicated **Device Manager** modeled after classic deskto
 
 ## Device & OS Compatibility
 
-| Host Operating System | USB Mass Storage (MSC) | iPod `iTunesDB` | Android (MTP) | Audio Subsystem |
-| :--- | :---: | :---: | :---: | :--- |
-| **Windows 10 / 11** | ✅ (`GetLogicalDriveStringsW`, `IOCTL_STORAGE_QUERY`) | ✅ (FAT32) | ✅ (Native Shell WPD COM) | WASAPI / DirectSound |
-| **macOS 12+ (Intel & Apple Silicon)** | ✅ (Mounted `/Volumes`) | ✅ (FAT32 & HFS+) | ⚠️ (Requires OS MTP mount) | CoreAudio |
-| **Linux (Ubuntu, Fedora, Arch, etc.)** | ✅ (`udisks2`, `/media`, `/run/media`) | ✅ (FAT32) | ✅ (GVFS / KIO / `jmtpfs`) | PipeWire / PulseAudio / ALSA |
+| Host Operating System | USB Mass Storage (MSC) | iPod `iTunesDB` | Android (MTP) | Audio Subsystem | Menu & Window Integration |
+| :--- | :---: | :---: | :---: | :--- | :--- |
+| **Windows 10 / 11** | ✅ (`GetLogicalDriveStringsW`, `IOCTL_STORAGE_QUERY`) | ✅ (FAT32) | ✅ (Native Shell WPD COM) | WASAPI / DirectSound | Single-plane menu bar + Taskbar media buttons |
+| **macOS 12+ (Intel & Apple Silicon)** | ✅ (Mounted `/Volumes`) | ✅ (FAT32 & HFS+) | ⚠️ (Requires OS MTP mount) | CoreAudio | Native macOS Finder menu bar & traffic lights |
+| **Linux (Ubuntu, Fedora, Arch, Zorin, etc.)** | ✅ (`udisks2`, `/media`, `/run/media`) | ✅ (FAT32) | ✅ (GVFS / KIO / `jmtpfs`) | PipeWire / PulseAudio / ALSA | Auto-detected Global Menu or single-plane bar |
 
 > [!NOTE]
-> **iPhones & Modern iOS Devices:** iOS enforces strict sandbox encryption and proprietary MobileDevice pairing (`usbmuxd`) on its internal music database (`MediaLibrary.sqlite`). ClassiTunes is focused on open, standards-compliant digital audio players (iPods, Walkmans, DAPs, USB drives, Android) and does not support direct sync to locked-down iPhones.
+> **iPhones & Modern iOS Devices:** iOS enforces strict sandbox encryption and proprietary MobileDevice pairing (`usbmuxd`) on its internal music database (`MediaLibrary.sqlite`). ClassiTunes focuses on open, standards-compliant digital audio players (iPods, Walkmans, DAPs, USB drives, Android) and does not support direct sync to locked-down iPhones.
+
+> [!NOTE]
+> **Linux Wayland & Mini Player:** Under native Wayland sessions, compositors restrict client-initiated window positioning and Always-on-Top pinning. ClassiTunes automatically detects Wayland and disables the Mini Player pin button cleanly; full floating pin behavior is available under X11/XWayland.
 
 ---
 
 ## Installation & Running
 
 ### Windows
-
-#### 1. Installer or Portable Binary
-1. Download `ClassiTunes_<version>_x64-setup.exe` or portable archive from [Releases](https://github.com/Z-Sofware-Labs/ClassiTunes/releases).
-2. Run the installer or extract and launch `ClassiTunes.exe`.
+1. Download `ClassiTunes_<version>_x64-setup.exe` or `.msi` from [Releases](https://github.com/Z-Sofware-Labs/ClassiTunes/releases).
+2. Run the installer and launch **ClassiTunes**.
 
 > [!NOTE]
-> **Windows SmartScreen Notice:**  
-> Because ClassiTunes is an open-source project without an enterprise EV certificate, Windows Defender SmartScreen may display:  
-> *"Windows protected your PC — Microsoft Defender SmartScreen prevented an unrecognized app from starting."*  
-> To launch: Click **More info** $\rightarrow$ **Run anyway**.
-
----
+> **Windows SmartScreen Notice:** Because ClassiTunes is an open-source project without an enterprise EV certificate, Windows Defender SmartScreen may show an unrecognized app warning. Click **More info** → **Run anyway** to proceed.
 
 ### macOS
-
-#### 1. DMG Disk Image
-1. Download `ClassiTunes_<version>_universal.dmg` from [Releases](https://github.com/Z-Sofware-Labs/ClassiTunes/releases).
-2. Open the `.dmg` image and drag **ClassiTunes** into your `/Applications` directory.
+1. Download `ClassiTunes_<version>_universal.dmg` (or Apple Silicon / Intel build) from [Releases](https://github.com/Z-Sofware-Labs/ClassiTunes/releases).
+2. Open the `.dmg` and drag **ClassiTunes** into `/Applications`.
 3. Launch **ClassiTunes** from Spotlight or Launchpad.
 
 > [!NOTE]
-> **macOS Gatekeeper First-Time Notice:**  
-> If macOS displays an alert that the developer cannot be verified:  
-> 1. In **Finder**, navigate to `/Applications`.  
-> 2. **Right-click (or Control-click)** `ClassiTunes` and select **Open**.  
-> 3. Click **Open** in the prompt.  
-> 
-> *Alternatively via Terminal:*
+> **macOS Gatekeeper First-Time Notice:** If macOS reports that the developer cannot be verified, right-click `ClassiTunes.app` in `/Applications` → **Open** → **Open**, or run:
 > ```bash
 > xattr -cr /Applications/ClassiTunes.app
 > ```
-
----
 
 ### Linux
 
 #### Debian / Ubuntu (`.deb`)
 ```bash
 sudo dpkg -i ClassiTunes_*_amd64.deb
-sudo apt-get install -f # Resolve any missing dependencies
+sudo apt-get install -f
 ```
 
 #### Fedora / RHEL (`.rpm`)
@@ -165,8 +166,7 @@ chmod +x ClassiTunes-*.AppImage
 ```
 
 > [!TIP]
-> **Linux Codec Dependencies:**  
-> Ensure GStreamer audio decoders are present for MP3 and AAC playback:
+> **Optional Linux GStreamer Plugins:** Native playback uses Rust's `Symphonia` + `CPAL`, while WebKitGTK media fallbacks benefit from GStreamer plugins:
 > - **Ubuntu / Debian:** `sudo apt install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav`
 > - **Fedora:** `sudo dnf install -y gstreamer1-plugins-good gstreamer1-plugins-bad-free`
 > - **Arch Linux:** `sudo pacman -S --needed gst-plugins-good gst-plugins-bad gst-libav`
@@ -178,10 +178,10 @@ chmod +x ClassiTunes-*.AppImage
 ### Prerequisites
 - [Node.js](https://nodejs.org/) (v20 or higher recommended)
 - [Rust & Cargo](https://rustup.rs/) (latest stable)
-- **C++ Platform Tools:**
+- **Platform Build Tools:**
   - **Windows:** Visual Studio 2022 C++ Build Tools
   - **macOS:** Xcode Command Line Tools (`xcode-select --install`)
-  - **Linux:** `build-essential`, `libwebkit2gtk-4.1-dev`, `libssl-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`
+  - **Linux:** `build-essential`, `libwebkit2gtk-4.1-dev`, `libssl-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libasound2-dev`
 
 ### 1. Clone & Install
 ```bash
@@ -194,16 +194,15 @@ npm install
 
 | Command | Description |
 | :--- | :--- |
-| `npm run dev` | Runs the Vite frontend development server (`http://localhost:3000`) |
-| `npm run tauri:dev` | Launches the complete Tauri desktop application in live reload mode |
+| `npm run dev` | Runs the Vite frontend dev server (`http://localhost:3000`) |
+| `npm run tauri:dev` | Launches the complete Tauri desktop app with live reload |
 | `npm run build` | Compiles the production frontend bundle via Vite |
-| `npx tsc --noEmit` | Runs full TypeScript static type checking |
-| `cargo test --manifest-path src-tauri/Cargo.toml --lib` | Executes the native Rust unit and integration test suite |
+| `npm run lint` | Runs full TypeScript static type checking (`tsc --noEmit`) |
+| `cargo test --manifest-path src-tauri/Cargo.toml --lib` | Runs the native Rust unit and integration test suite |
 
 ### 3. Production Packaging
-
 ```bash
-# Builds complete platform installers (NSIS/MSI, DMG, DEB/RPM/AppImage)
+# Builds platform installers (NSIS/MSI, DMG, DEB/RPM/AppImage)
 npm run tauri:build
 ```
 Compiled installers and release artifacts are generated under `src-tauri/target/release/bundle/`.
@@ -214,25 +213,29 @@ Compiled installers and release artifacts are generated under `src-tauri/target/
 
 ```
 ClassiTunes/
-├── src/                          # Frontend Application (React 19 + TypeScript + Vite)
-│   ├── components/               # UI components (ListView, AlbumGrid, DeviceManagerView, HeaderBar)
-│   ├── services/                 # Audio engine, database storage, device sync, metadata bridges
-│   ├── types/                    # Core TypeScript definitions (Track, Playlist, Mp3Device)
-│   └── utils/                    # Smart playlist evaluator, search indexer, formatters
+├── src/                          # Frontend Application (React 19 + TypeScript + Vite + Tailwind CSS v4)
+│   ├── components/               # UI components (MenuBar, HeaderBar, MiniPlayer, Sidebar, ListView,
+│   │                             # AlbumGridView, DeviceManagerView, GetInfoModal, EqualizerModal,
+│   │                             # VisualizerModal, OptionsModal, SmartPlaylistModal, StatusBar)
+│   ├── services/                 # Audio engine bridge, mediaStorage, metadataParser, updaterService
+│   ├── utils/                    # smartPlaylist, textUtils (diacritic/apostrophe/token search),
+│   │                             # m3uExport, csvExport, tauriWindow, platform, artworkGenerator
+│   └── types.ts                  # Core TypeScript definitions (Track, Playlist, AppSettings)
 └── src-tauri/                    # Native Backend (Rust + Tauri v2)
     ├── src/
-    │   ├── lib.rs                # Tauri entry point, command dispatchers, window setup
-    │   ├── db.rs                 # Crash-safe binary database snapshot & mutation journal
-    │   ├── mp3_device.rs         # USB mass storage, MTP, differential sync & iPod iTunesDB
-    │   ├── audio_engine.rs       # Native DSP, volume curves, and equalizer filters
-    │   ├── transcoder.rs         # Multi-threaded audio conversion & downsampling
-    │   └── itunes_db.rs          # iPod iTunesDB parser and binary serializer with Hash58
-    └── Cargo.toml                # Rust dependencies and compiler optimizations
+    │   ├── lib.rs                # Tauri entry point, native menus, Wayland/Global Menu detection, IPC commands
+    │   ├── db.rs                 # Crash-safe binary snapshot (bincode) & append-only mutation journal + thumbnails
+    │   ├── audio_engine.rs       # Symphonia + CPAL playback, 10-band EQ DSP, FFT, crossfade, device auto-switch
+    │   ├── mp3_device.rs         # USB mass storage, Windows MTP WPD COM, differential sync
+    │   ├── itunes_db.rs          # iPod iTunesDB binary parser & serializer with Hash58/Hash72
+    │   ├── transcoder.rs         # Multi-threaded audio transcoding, resampling & mono downmix
+    │   └── windows_taskbar.rs    # Windows Taskbar thumbnail media controls
+    └── Cargo.toml                # Rust dependencies and release LTO optimizations
 ```
 
-- **Crash-Resistant Persistence:** Changes to ratings, play counts, or track metadata append atomically to `library_journal.bin`. The snapshot (`library_db.bin`) is rewritten safely using atomic temporary file swaps, guarding against data corruption during unexpected power cuts.
-- **In-Memory Search Key Indexing:** Tracks are pre-indexed into a normalized lookup map (`title`, `artist`, `album`, `genre`), allowing instant, stutter-free filtering over 10,000+ tracks.
-- **Safe Concurrency:** Sync actions use `SyncActiveGuard` and OS sleep inhibitors (`SetThreadExecutionState` on Windows, `caffeinate`/IOPMAssertion on macOS) to prevent laptops from entering sleep mode midway through a file transfer.
+- **Crash-Resistant Persistence:** Incremental track updates, ratings, and play counts append atomically via `JournalMutation::Upsert` to `library_journal.bin`. Periodic compaction rewrites `library_db.bin` via atomic temporary file swaps, guarding against corruption during power loss.
+- **Low-Memory & High-Throughput Engine:** Artwork thumbnails are downscaled to 360×360 JPEGs on disk, Rayon worker pools are capped proportionally to CPU cores, ListView sorting uses a Schwartzian ASCII-fast key pass, and large libraries stay responsive with virtualized scrolling.
+- **Safe Device Concurrency:** Device syncs use `SyncActiveGuard` and OS sleep inhibitors (`SetThreadExecutionState` on Windows, `caffeinate`/IOPMAssertion on macOS) to prevent interrupted transfers.
 
 ---
 
@@ -240,17 +243,14 @@ ClassiTunes/
 
 | Shortcut | Action |
 | :--- | :--- |
-| <kbd>Space</kbd> | Play / Pause active track |
-| <kbd>Ctrl</kbd> + <kbd>→</kbd> / <kbd>Cmd</kbd> + <kbd>→</kbd> | Next track |
-| <kbd>Ctrl</kbd> + <kbd>←</kbd> / <kbd>Cmd</kbd> + <kbd>←</kbd> | Previous track |
-| <kbd>Ctrl</kbd> + <kbd>↑</kbd> / <kbd>Cmd</kbd> + <kbd>↑</kbd> | Volume up (+5%) |
-| <kbd>Ctrl</kbd> + <kbd>↓</kbd> / <kbd>Cmd</kbd> + <kbd>↓</kbd> | Volume down (-5%) |
-| <kbd>Ctrl</kbd> + <kbd>I</kbd> / <kbd>Cmd</kbd> + <kbd>I</kbd> | Open "Get Info" dialog for selected track(s) |
-| <kbd>Ctrl</kbd> + <kbd>F</kbd> / <kbd>Cmd</kbd> + <kbd>F</kbd> | Focus search bar (scoped to active view) |
-| <kbd>Ctrl</kbd> + <kbd>N</kbd> / <kbd>Cmd</kbd> + <kbd>N</kbd> | Create new standard playlist |
-| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> | Create new smart playlist |
-| <kbd>Ctrl</kbd> + <kbd>,</kbd> / <kbd>Cmd</kbd> + <kbd>,</kbd> | Open Settings & Preferences |
-| <kbd>Esc</kbd> | Close active modal dialog |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> / <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> | Toggle Floating Mini Player |
+| <kbd>Ctrl</kbd> + <kbd>I</kbd> / <kbd>Cmd</kbd> + <kbd>I</kbd> | Open **Get Info** for selected track(s) |
+| <kbd>Ctrl</kbd> + <kbd>A</kbd> / <kbd>Cmd</kbd> + <kbd>A</kbd> | Select all tracks in the active view |
+| <kbd>Delete</kbd> / <kbd>Backspace</kbd> | Remove / Delete selected track(s) |
+| <kbd>Ctrl</kbd> + <kbd>N</kbd> / <kbd>Cmd</kbd> + <kbd>N</kbd> | Create new playlist |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> / <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> | Create new playlist folder |
+| <kbd>←</kbd> / <kbd>→</kbd> (on seek / volume slider) | Seek ±5 seconds / adjust volume ±5% |
+| <kbd>Esc</kbd> | Close active modal, dropdown menu, or popover |
 
 ---
 
@@ -258,7 +258,7 @@ ClassiTunes/
 
 - **100% Offline & Local by Default:** Your music library, metadata, play history, ratings, and artwork remain strictly on your local disk.
 - **Zero Third-Party Telemetry:** No tracking, analytics beacons, or advertising identifiers.
-- **Auditable & Open:** Built transparently with open-source dependencies and permissive licensing.
+- **Auditable & Open:** Built transparently with open-source dependencies under the MIT License.
 
 ---
 
