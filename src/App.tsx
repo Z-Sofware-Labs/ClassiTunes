@@ -6,6 +6,7 @@ import { audioEngine } from './services/audioEngine';
 import { parseAudioFile, extractID3TagsFromTrack, getAudioDuration } from './services/metadataParser';
 import { HeaderBar, DeviceSyncProgressInfo } from './components/HeaderBar';
 import { MiniPlayer } from './components/MiniPlayer';
+import { MenuBar } from './components/MenuBar';
 import { Sidebar } from './components/Sidebar';
 import { ListView, ColumnId, DEFAULT_VISIBLE } from './components/ListView';
 import { AlbumGridView, sortAlbumsList } from './components/AlbumGridView';
@@ -16,7 +17,7 @@ import { exportPlaylistToDesktopCsv } from './utils/csvExport';
 import { exportPlaylistToM3u, pickAndReadM3uFile, parseM3uEntries, M3uEntry } from './utils/m3uExport';
 import { isInternalDragActive, resetDragCursor, CUSTOM_DROP_PLAYLIST_EVENT, CUSTOM_DROP_DEVICE_EVENT } from './utils/customDrag';
 import { ContextMenu, ContextMenuState } from './components/ContextMenu';
-import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, listConnectedDevices, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, convertWmaToM4a, installFfmpeg, SyncProgressEvent, enterMiniPlayerWindow, exitMiniPlayerWindow, setMiniPlayerAlwaysOnTop } from './utils/tauriWindow';
+import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, listConnectedDevices, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, convertWmaToM4a, installFfmpeg, SyncProgressEvent, enterMiniPlayerWindow, exitMiniPlayerWindow, setMiniPlayerAlwaysOnTop, pickTauriFiles, pickTauriDirectory, openFileLocation, openLogDirectory, tauriMinimize, tauriMaximize, tauriClose } from './utils/tauriWindow';
 import { platformInfo } from './utils/platform';
 import { hydrateTrackMedia, saveTracksMetadata, upsertTracksMetadata, getTracksMetadata, deleteMediaFile, clearAllMediaStorage, getCachedArtwork, setCachedArtwork, clearCachedArtwork, getAlbumArtworkCacheKey, dataURLtoBlob, saveMediaFile, savePlaybackMetadata, getAllPlaybackMetadata, deletePlaybackMetadata, trimArtworkBlobs, internTrackStrings, extractPlaybackMetadataFromTracks } from './services/mediaStorage';
 import { Upload, Music, Disc, X } from 'lucide-react';
@@ -1530,6 +1531,7 @@ export default function App() {
   const [partyShuffleSeed, setPartyShuffleSeed] = useState<number>(() => Date.now());
   const [searchQuery, setSearchQuery] = useState<string>('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [duplicateViewMode, setDuplicateViewMode] = useState<'off' | 'duplicates' | 'exact'>('off');
   const handleClearSearch = useCallback(() => {
     setSearchQuery('');
   }, []);
@@ -2073,8 +2075,32 @@ export default function App() {
       }
     }
 
+    // iTunes-style Duplicate / Exact Duplicate filter (O(N) count pass, zero cost when off)
+    if (duplicateViewMode !== 'off') {
+      const dupKeyOf = (t: Track): string => {
+        const title = (t.title || '').trim().toLowerCase();
+        if (!title) return '';
+        const artist = (t.artist || '').trim().toLowerCase();
+        if (duplicateViewMode === 'exact') {
+          const album = (t.album || '').trim().toLowerCase();
+          return `${title}|#|${artist}|#|${album}`;
+        }
+        return `${title}|#|${artist}`;
+      };
+
+      const counts = new Map<string, number>();
+      for (let i = 0; i < list.length; i++) {
+        const k = dupKeyOf(list[i]);
+        if (k) counts.set(k, (counts.get(k) || 0) + 1);
+      }
+      list = list.filter(t => {
+        const k = dupKeyOf(t);
+        return Boolean(k && (counts.get(k) || 0) >= 2);
+      });
+    }
+
     return list;
-  }, [tracks, playlists, selectedPlaylistId, deferredSearchQuery, partyShuffleSeed, searchIndexMap]);
+  }, [tracks, playlists, selectedPlaylistId, deferredSearchQuery, partyShuffleSeed, searchIndexMap, duplicateViewMode]);
 
   // Merge playbackMeta into filteredTracks for the actual rendered views.
   // This is cheap: only touches the filtered subset, not the whole library.
@@ -4461,11 +4487,13 @@ function hashString(str: string): string {
 
   const handleToggleMiniPlayer = useCallback(async () => {
     if (!isMiniPlayer) {
-      setIsMiniPlayer(true);
-      await enterMiniPlayerWindow(miniPlayerAlwaysOnTop);
+      await enterMiniPlayerWindow(miniPlayerAlwaysOnTop, () => {
+        flushSync(() => setIsMiniPlayer(true));
+      });
     } else {
-      await exitMiniPlayerWindow();
-      setIsMiniPlayer(false);
+      await exitMiniPlayerWindow(() => {
+        flushSync(() => setIsMiniPlayer(false));
+      });
     }
   }, [isMiniPlayer, miniPlayerAlwaysOnTop]);
 
@@ -4488,6 +4516,134 @@ function hashString(str: string): string {
     window.addEventListener('keydown', onShortcut);
     return () => window.removeEventListener('keydown', onShortcut);
   }, [handleToggleMiniPlayer]);
+
+  // Native OS Global Menu bar (always active on macOS; auto-detected on Linux distros with a top global menu like Zorin/KDE/MATE/Unity)
+  const [useNativeGlobalMenu, setUseNativeGlobalMenu] = useState<boolean>(() => platformInfo.isMacOS);
+
+  const nativeMenuActionRef = useRef<(actionId: string) => void>(() => {});
+  nativeMenuActionRef.current = (actionId: string) => {
+    switch (actionId) {
+      case 'file_new_playlist': handleCreatePlaylist(); break;
+      case 'file_new_smart_playlist': handleCreateSmartPlaylist(); break;
+      case 'file_new_folder': handleCreatePlaylistFolder(); break;
+      case 'file_add_files':
+        void (async () => {
+          const paths = await pickTauriFiles();
+          if (paths && paths.length > 0) {
+            handleStartImporting('Importing selected audio files...');
+            await handleImportFiles(paths);
+          }
+        })();
+        break;
+      case 'file_add_folder':
+        void (async () => {
+          const dir = await pickTauriDirectory();
+          if (dir) {
+            handleStartImporting('Scanning selected folder...');
+            const scanned = await scanTauriDirectory(dir);
+            if (scanned && scanned.length > 0) await handleImportFiles(scanned);
+            else { setIsImportingFiles(false); setImportProgress(null); }
+          }
+        })();
+        break;
+      case 'file_import_m3u': void handleImportPlaylistM3u(); break;
+      case 'file_export_m3u': {
+        const activePl = playlists.find(p => p.id === selectedPlaylistId);
+        if (!selectedDevice && activePl) void handleExportPlaylistM3u(activePl);
+        break;
+      }
+      case 'file_export_csv': if (!selectedDevice) void handleExportPlaylistCsv(); break;
+      case 'file_refresh_library': if (appSettings.defaultMusicPath) void handleRefreshLibrary(); break;
+      case 'file_reset_library': void handleResetLibrary(); break;
+      case 'file_reveal': {
+        const t = filteredTracks.find(tr => tr.id === selectedTrackIds[0]);
+        if (t?.filePath) void openFileLocation(t.filePath);
+        break;
+      }
+      case 'file_eject_device': if (selectedDevice) void handleEjectDevice(selectedDevice.mountPoint); break;
+      case 'file_exit': void tauriClose(); break;
+      case 'edit_get_info': {
+        const selected = filteredTracks.filter(t => selectedTrackIds.includes(t.id));
+        if (selected.length > 0) handleOpenGetInfo(selected.length === 1 ? selected[0] : selected, filteredTracks);
+        break;
+      }
+      case 'edit_select_all': setSelectedTrackIds(filteredTracks.map(t => t.id)); break;
+      case 'edit_select_none': setSelectedTrackIds([]); break;
+      case 'edit_delete': if (selectedTrackIds.length > 0) handleDeleteTracks(selectedTrackIds); break;
+      case 'edit_check_all': if (visibleColumns.includes('checkbox')) handleToggleCheckAll(); break;
+      case 'edit_options': setOptionsInitialTab('general'); setIsOptionsOpen(true); break;
+      case 'view_list': setViewMode('list'); break;
+      case 'view_grid': setViewMode('grid'); break;
+      case 'view_duplicates':
+        setSelectedDevice(null);
+        setDuplicateViewMode(prev => prev === 'duplicates' ? 'off' : 'duplicates');
+        break;
+      case 'view_exact_duplicates':
+        setSelectedDevice(null);
+        setDuplicateViewMode(prev => prev === 'exact' ? 'off' : 'exact');
+        break;
+      case 'view_group_albums': handleToggleAlbumGrouped(!isAlbumGrouped); break;
+      case 'view_sort_album': handleAlbumSortChange('album'); break;
+      case 'view_sort_artist': handleAlbumSortChange('artist'); break;
+      case 'view_sort_year': handleAlbumSortChange('year'); break;
+      case 'view_sort_genre': handleAlbumSortChange('genre'); break;
+      case 'view_theme_dark': handleSaveSettings({ ...appSettings, defaultTheme: 'dark' }); break;
+      case 'view_theme_light': handleSaveSettings({ ...appSettings, defaultTheme: 'light' }); break;
+      case 'view_theme_system': handleSaveSettings({ ...appSettings, defaultTheme: 'system' }); break;
+      case 'ctrl_play_pause': togglePlay(); break;
+      case 'ctrl_stop': handleStopPlayback(); break;
+      case 'ctrl_prev': handlePrevTrack(); break;
+      case 'ctrl_next': handleNextTrack(); break;
+      case 'ctrl_vol_up': audioEngine.setVolume(Math.min(1, audioEngine.getVolume() + 0.1)); break;
+      case 'ctrl_vol_down': audioEngine.setVolume(Math.max(0, audioEngine.getVolume() - 0.1)); break;
+      case 'ctrl_mute': audioEngine.setVolume(audioEngine.getVolume() > 0 ? 0 : 0.8); break;
+      case 'ctrl_speed_0.5': audioEngine.setPlaybackRate(0.5); break;
+      case 'ctrl_speed_0.75': audioEngine.setPlaybackRate(0.75); break;
+      case 'ctrl_speed_1.0': audioEngine.setPlaybackRate(1.0); break;
+      case 'ctrl_speed_1.25': audioEngine.setPlaybackRate(1.25); break;
+      case 'ctrl_speed_1.5': audioEngine.setPlaybackRate(1.5); break;
+      case 'ctrl_speed_2.0': audioEngine.setPlaybackRate(2.0); break;
+      case 'ctrl_shuffle': setIsShuffle(prev => !prev); break;
+      case 'ctrl_repeat_off': setRepeatMode('off'); break;
+      case 'ctrl_repeat_all': setRepeatMode('all'); break;
+      case 'ctrl_repeat_one': setRepeatMode('one'); break;
+      case 'ctrl_norm': handleSaveSettings({ ...appSettings, audioNormalization: !appSettings.audioNormalization }); break;
+      case 'ctrl_gain': handleSaveSettings({ ...appSettings, audioGainEnabled: !appSettings.audioGainEnabled }); break;
+      case 'window_mini_player': void handleToggleMiniPlayer(); break;
+      case 'window_eq': setIsEQOpen(true); break;
+      case 'window_visualizer': setIsVisualizerOpen(true); break;
+      case 'help_updates': setOptionsInitialTab('updates'); setIsOptionsOpen(true); break;
+      case 'help_logs': void openLogDirectory(); break;
+      case 'help_about': setIsAboutOpen(true); break;
+      default: break;
+    }
+  };
+
+  useEffect(() => {
+    if (!isTauri() || (!platformInfo.isMacOS && !platformInfo.isLinux)) return;
+    let unlisten: (() => void) | null = null;
+    void (async () => {
+      try {
+        if (platformInfo.isLinux) {
+          const { invoke } = await import('@tauri-apps/api/core');
+          const hasGlobal = await invoke<boolean>('has_native_global_menu');
+          setUseNativeGlobalMenu(Boolean(hasGlobal));
+          if (!hasGlobal) return;
+        }
+        const { listen } = await import('@tauri-apps/api/event');
+        unlisten = await listen<string>('native-menu-action', (event) => {
+          if (typeof event.payload === 'string') {
+            nativeMenuActionRef.current(event.payload);
+          }
+        });
+      } catch (e) {
+        console.warn('Native global menu init notice:', e);
+      }
+    })();
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   if (isMiniPlayer) {
     return (
@@ -4523,6 +4679,130 @@ function hashString(str: string): string {
         onNextTrack={handleNextTrack}
         onPrevTrack={handlePrevTrack}
         onToggleMiniPlayer={() => void handleToggleMiniPlayer()}
+        showCustomTitlebar={!(platformInfo.isLinux && useNativeGlobalMenu)}
+        menuBar={
+          !useNativeGlobalMenu ? (
+            <MenuBar
+              theme={theme}
+              embedded={true}
+            onNewPlaylist={() => handleCreatePlaylist()}
+            onNewSmartPlaylist={() => handleCreateSmartPlaylist()}
+            onNewPlaylistFolder={() => handleCreatePlaylistFolder()}
+            onAddFiles={async () => {
+              if (!isTauri()) return;
+              const paths = await pickTauriFiles();
+              if (paths && paths.length > 0) {
+                handleStartImporting('Importing selected audio files...');
+                await handleImportFiles(paths);
+              }
+            }}
+            onAddFolder={async () => {
+              if (!isTauri()) return;
+              const dir = await pickTauriDirectory();
+              if (dir) {
+                handleStartImporting('Scanning selected folder...');
+                const scanned = await scanTauriDirectory(dir);
+                if (scanned && scanned.length > 0) {
+                  await handleImportFiles(scanned);
+                } else {
+                  setIsImportingFiles(false);
+                  setImportProgress(null);
+                }
+              }
+            }}
+            onImportPlaylistM3u={() => void handleImportPlaylistM3u()}
+            canExportPlaylistM3u={Boolean(
+              !selectedDevice &&
+              playlists.find(p => p.id === selectedPlaylistId && (p.isFolder || p.isSmart || !p.systemType || p.systemType === 'user'))
+            )}
+            onExportPlaylistM3u={() => {
+              const activePl = playlists.find(p => p.id === selectedPlaylistId);
+              if (activePl) void handleExportPlaylistM3u(activePl);
+            }}
+            canExportCsv={!selectedDevice}
+            onExportCsv={() => void handleExportPlaylistCsv()}
+            canRefreshLibrary={Boolean(isTauri() && appSettings.defaultMusicPath)}
+            onRefreshLibrary={() => void handleRefreshLibrary()}
+            onResetLibrary={() => void handleResetLibrary()}
+            canRevealSelectedTrack={Boolean(
+              selectedTrackIds.length > 0 &&
+              filteredTracks.find(t => t.id === selectedTrackIds[0])?.filePath
+            )}
+            onRevealSelectedTrack={() => {
+              const t = filteredTracks.find(tr => tr.id === selectedTrackIds[0]);
+              if (t?.filePath) void openFileLocation(t.filePath);
+            }}
+            canEjectDevice={Boolean(selectedDevice)}
+            onEjectDevice={() => {
+              if (selectedDevice) void handleEjectDevice(selectedDevice.mountPoint);
+            }}
+            onExitApp={() => void tauriClose()}
+            hasSelection={selectedTrackIds.length > 0}
+            onGetInfo={() => {
+              const selected = filteredTracks.filter(t => selectedTrackIds.includes(t.id));
+              if (selected.length > 0) handleOpenGetInfo(selected.length === 1 ? selected[0] : selected, filteredTracks);
+            }}
+            onSelectAll={() => setSelectedTrackIds(filteredTracks.map(t => t.id))}
+            onSelectNone={() => setSelectedTrackIds([])}
+            onDeleteSelected={() => {
+              if (selectedTrackIds.length > 0) handleDeleteTracks(selectedTrackIds);
+            }}
+            canToggleCheckAll={visibleColumns.includes('checkbox')}
+            onToggleCheckAll={handleToggleCheckAll}
+            onOpenOptions={() => {
+              setOptionsInitialTab('general');
+              setIsOptionsOpen(true);
+            }}
+            viewMode={viewMode}
+            onViewModeChange={setViewMode}
+            isAlbumGrouped={isAlbumGrouped}
+            onToggleAlbumGrouped={handleToggleAlbumGrouped}
+            albumSortField={albumSortField}
+            onAlbumSortChange={handleAlbumSortChange}
+            duplicateViewMode={duplicateViewMode}
+            onDuplicateViewModeChange={(mode) => {
+              setSelectedDevice(null);
+              setDuplicateViewMode(mode);
+            }}
+            themePreference={appSettings.defaultTheme}
+            onThemePreferenceChange={(pref) => handleSaveSettings({ ...appSettings, defaultTheme: pref })}
+            isPlaying={isPlaying}
+            onTogglePlay={togglePlay}
+            onStopPlayback={handleStopPlayback}
+            onPrevTrack={handlePrevTrack}
+            onNextTrack={handleNextTrack}
+            volume={audioEngine.getVolume()}
+            onVolumeUp={() => audioEngine.setVolume(Math.min(1, audioEngine.getVolume() + 0.1))}
+            onVolumeDown={() => audioEngine.setVolume(Math.max(0, audioEngine.getVolume() - 0.1))}
+            onToggleMute={() => audioEngine.setVolume(audioEngine.getVolume() > 0 ? 0 : 0.8)}
+            playbackRate={audioEngine.getPlaybackRate()}
+            onPlaybackRateChange={(rate) => audioEngine.setPlaybackRate(rate)}
+            isShuffle={isShuffle}
+            onToggleShuffle={() => setIsShuffle(!isShuffle)}
+            repeatMode={repeatMode}
+            onSetRepeatMode={setRepeatMode}
+            audioNormalization={appSettings.audioNormalization}
+            onToggleAudioNormalization={() =>
+              handleSaveSettings({ ...appSettings, audioNormalization: !appSettings.audioNormalization })
+            }
+            audioGainEnabled={Boolean(appSettings.audioGainEnabled)}
+            onToggleAudioGain={() =>
+              handleSaveSettings({ ...appSettings, audioGainEnabled: !appSettings.audioGainEnabled })
+            }
+            onMinimize={() => void tauriMinimize()}
+            onMaximize={() => void tauriMaximize()}
+            onToggleMiniPlayer={() => void handleToggleMiniPlayer()}
+            onOpenEQ={() => setIsEQOpen(true)}
+            onOpenVisualizer={() => setIsVisualizerOpen(true)}
+            onCheckForUpdates={() => {
+              setOptionsInitialTab('updates');
+              setIsOptionsOpen(true);
+            }}
+            onOpenLogDirectory={() => void openLogDirectory()}
+            onOpenAbout={() => setIsAboutOpen(true)}
+            />
+          ) : undefined
+        }
         viewMode={viewMode}
         onViewModeChange={setViewMode}
         searchQuery={searchQuery}
@@ -4628,7 +4908,34 @@ function hashString(str: string): string {
               />
             </Suspense>
           ) : (
-            <>
+            <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+              {duplicateViewMode !== 'off' && (
+                <div
+                  className={`px-3 py-1.5 flex items-center justify-between text-xs border-b shrink-0 ${
+                    theme === 'light'
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-amber-500/10 border-amber-500/20 text-amber-200'
+                  }`}
+                >
+                  <span>
+                    Showing <strong>{filteredTracks.length}</strong>{' '}
+                    {duplicateViewMode === 'exact'
+                      ? 'exact duplicate items (same Title, Artist, and Album)'
+                      : 'duplicate items (same Title and Artist)'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setDuplicateViewMode('off')}
+                    className={`px-2.5 py-0.5 rounded font-medium text-[11px] cursor-pointer ${
+                      theme === 'light'
+                        ? 'bg-amber-200/80 hover:bg-amber-300 text-amber-950'
+                        : 'bg-amber-500/20 hover:bg-amber-500/35 text-amber-100'
+                    }`}
+                  >
+                    Show All Items
+                  </button>
+                </div>
+              )}
               {viewMode === 'list' && (
                 <ListView
                   tracks={filteredTracks}
@@ -4656,6 +4963,10 @@ function hashString(str: string): string {
                   onToggleCheckAll={handleToggleCheckAll}
                   visibleColumns={visibleColumns}
                   onVisibleColumnsChange={handleVisibleColumnsChange}
+                  rowDensity={appSettings.listViewDensity || 'normal'}
+                  onRowDensityChange={(density) =>
+                    handleSaveSettings({ ...appSettings, listViewDensity: density })
+                  }
                   selectedPlaylist={playlists.find(p => p.id === selectedPlaylistId) || null}
                 />
               )}
@@ -4686,7 +4997,7 @@ function hashString(str: string): string {
                   selectedPlaylist={playlists.find(p => p.id === selectedPlaylistId) || null}
                 />
               )}
-            </>
+            </div>
           )}
         </main>
       </div>
@@ -4766,6 +5077,7 @@ function hashString(str: string): string {
         theme={theme}
         onExportCsv={handleExportPlaylistCsv}
         isDeviceView={Boolean(selectedDevice)}
+        hideMenuBarButtons={true}
       />
 
       {/* Global Drag & Drop Overlay */}

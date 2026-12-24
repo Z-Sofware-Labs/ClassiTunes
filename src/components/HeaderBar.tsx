@@ -46,6 +46,8 @@ interface HeaderBarProps {
   theme?: 'dark' | 'light';
   onToggleTheme?: () => void;
   onToggleMiniPlayer?: () => void;
+  menuBar?: React.ReactNode;
+  showCustomTitlebar?: boolean;
   deviceSyncProgress?: DeviceSyncProgressInfo | null;
   importProgress?: LibraryImportProgressInfo | null;
   isImporting?: boolean;
@@ -73,6 +75,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   theme = 'dark',
   onToggleTheme,
   onToggleMiniPlayer,
+  menuBar,
+  showCustomTitlebar,
   deviceSyncProgress,
   importProgress,
   isImporting,
@@ -280,19 +284,19 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       ? 'bg-gradient-to-b from-[#e8edf5] via-[#cbd5e2] to-[#b0bed4] border-b border-[#707f96] shadow-md text-gray-950 font-medium'
       : 'bg-[#212121] border-b border-black shadow-md text-gray-100'
       }`}>
-      {/* Top Titlebar Strip (Frameless Window Drag Region & Title) - Hidden on Linux for pure native KDE/system window titlebar */}
-      {!isLinux && (
+      {/* Top Titlebar Strip (Single-plane iTunes 6 style: Menu Bar left | Centered Title | Controls right) */}
+      {(showCustomTitlebar ?? !isLinux) ? (
         <>
           <div
             data-tauri-drag-region
-            className={`w-full px-3 py-1 flex items-center justify-between text-xs border-b ${isLight
+            className={`w-full px-2.5 py-1 grid grid-cols-[1fr_auto_1fr] items-center text-xs border-b ${isLight
               ? 'bg-[#2b2b2b] border-black text-white font-bold'
               : 'bg-[#181818] border-[#2a2a2a] text-gray-300'
               }`}
             style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
           >
-            {/* Left: Stoplight Window Controls & App Branding */}
-            <div className="flex items-center gap-2" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+            {/* Left: macOS Stoplight Controls (if macOS) + Inline Menu Bar */}
+            <div className="flex items-center gap-2 justify-self-start" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
               {isMac && isAppWindow && (
                 <div className="flex items-center gap-1.5 mr-1">
                   <button
@@ -324,28 +328,19 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   </button>
                 </div>
               )}
-              <div className="flex items-center gap-1.5 font-bold tracking-tight text-[11px] text-white dark:text-gray-100">
-                <Disc className="w-4 h-4 text-cyan-400 dark:text-cyan-400" />
-                <span>ClassiTunes</span>
-              </div>
+              {menuBar}
             </div>
 
-            {/* Center: Blank Spacer */}
-            <div className="flex-1" />
+            {/* Center: Plain Centered App Title (no icon, draggable) */}
+            <div
+              data-tauri-drag-region
+              className="justify-self-center font-semibold tracking-tight text-[11px] text-white/95 pointer-events-none"
+            >
+              ClassiTunes
+            </div>
 
-            {/* Right: Mini Player toggle + Windows/Linux window controls */}
-            <div className="flex items-center gap-1" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
-              {onToggleMiniPlayer && (
-                <button
-                  type="button"
-                  onClick={onToggleMiniPlayer}
-                  className={`p-1 rounded hover:bg-white/10 dark:hover:bg-white/10 cursor-pointer ${isLight ? 'text-white font-bold' : 'text-gray-400 hover:text-cyan-400'}`}
-                  title="Switch to Mini Player (Ctrl+Shift+M)"
-                  id="titlebar-miniplayer-btn"
-                >
-                  <PictureInPicture2 className="w-3 h-3" />
-                </button>
-              )}
+            {/* Right: Windows controls */}
+            <div className="flex items-center gap-1 justify-self-end" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
               {!isMac && isAppWindow && (
                 <>
                   <button
@@ -388,6 +383,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           {/* Top Brushed Highlight line */}
           <div className={`h-[1px] w-full ${isLight ? 'bg-white/80' : 'bg-white/10'}`} />
         </>
+      ) : (
+        menuBar
       )}
 
       <div

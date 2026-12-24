@@ -17,6 +17,7 @@ import {
 } from '../services/updaterService';
 import {
   ThemePreference,
+  ListViewDensity,
   TranscodeFormat,
   TranscodeBitrate,
   OptionsTab,
@@ -668,6 +669,42 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                 </div>
                 <p className={`mt-2.5 text-[10px] leading-relaxed ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
                   Select <b>System</b> to follow your operating system appearance, or lock ClassiTunes into Classic Dark or Silver Light mode.
+                </p>
+              </div>
+
+              {/* List View Density */}
+              <div className={`rounded-lg border p-3.5 ${isLight ? 'bg-white border-gray-300' : 'bg-[#202020] border-[#333]'}`}>
+                <label className="block font-semibold mb-2">List View Density</label>
+                <div className="grid grid-cols-3 gap-2.5">
+                  {(['compact', 'normal', 'cozy'] as ListViewDensity[]).map(option => {
+                    const currentDensity = draft.listViewDensity || 'normal';
+                    const isActive = currentDensity === option;
+                    return (
+                      <button
+                        key={option}
+                        type="button"
+                        onClick={() => {
+                          const next = { ...draft, listViewDensity: option };
+                          setDraft(next);
+                          onSave(next);
+                        }}
+                        className={`px-3 py-2 rounded-md border capitalize text-xs font-medium flex items-center justify-center gap-1.5 transition-all cursor-pointer ${isActive
+                          ? isLight
+                            ? 'bg-blue-100 border-blue-400 text-blue-800 shadow-sm font-bold'
+                            : 'bg-blue-700 border-blue-600 text-white shadow-sm font-bold'
+                          : isLight
+                            ? 'bg-gray-50 border-gray-300 hover:bg-gray-100'
+                            : 'bg-[#181818] border-[#3a3a3a] hover:bg-[#252525]'
+                          }`}
+                      >
+                        {isActive && <Check className="w-3.5 h-3.5" />}
+                        {option}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className={`mt-2.5 text-[10px] leading-relaxed ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+                  Choose <b>Compact</b> for the tightest rows, <b>Normal</b> for the default spacing, or <b>Cozy</b> for wider row spacing.
                 </p>
               </div>
 

@@ -40,6 +40,8 @@ interface ListViewProps {
   storageScope?: string;
   defaultVisibleColumns?: ColumnId[];
   selectedPlaylist?: Playlist | null;
+  rowDensity?: 'compact' | 'normal' | 'cozy';
+  onRowDensityChange?: (density: 'compact' | 'normal' | 'cozy') => void;
 }
 
 export type ColumnId = 
@@ -701,6 +703,8 @@ const ListViewComponent: React.FC<ListViewProps> = ({
   storageScope = 'classitunes',
   defaultVisibleColumns,
   selectedPlaylist,
+  rowDensity,
+  onRowDensityChange,
 }) => {
 
 
@@ -811,24 +815,32 @@ const ListViewComponent: React.FC<ListViewProps> = ({
   const [contextMenuTrackId, setContextMenuTrackId] = useState<string | null>(null);
   const [showColumnPicker, setShowColumnPicker] = useState<boolean>(false);
 
-  const [rowHeight, setRowHeight] = useState<'compact' | 'normal' | 'relaxed'>(() => {
+  const [internalRowHeight, setInternalRowHeight] = useState<'compact' | 'normal' | 'relaxed'>(() => {
     try {
       const saved = localStorage.getItem(`${storageScope}_row_height`) || (storageScope === 'classitunes' ? (localStorage.getItem('classitunes_row_height') || localStorage.getItem('itunes_row_height')) : null);
+      if (saved === 'cozy') return 'relaxed';
       return (saved as 'compact' | 'normal' | 'relaxed') || 'normal';
     } catch (e) {
       return 'normal';
     }
   });
 
+  const rowHeight: 'compact' | 'normal' | 'relaxed' = rowDensity
+    ? (rowDensity === 'cozy' ? 'relaxed' : rowDensity)
+    : internalRowHeight;
+
   const changeRowHeight = (height: 'compact' | 'normal' | 'relaxed') => {
-    setRowHeight(height);
+    setInternalRowHeight(height);
+    if (onRowDensityChange) {
+      onRowDensityChange(height === 'relaxed' ? 'cozy' : height);
+    }
     try {
       localStorage.setItem(`${storageScope}_row_height`, height);
     } catch (e) {}
   };
 
-  const pyClass = rowHeight === 'compact' ? 'py-1' : rowHeight === 'relaxed' ? 'py-3' : 'py-2';
-  const estimatedRowHeight = rowHeight === 'compact' ? 28 : rowHeight === 'relaxed' ? 44 : 36;
+  const pyClass = rowHeight === 'compact' ? 'py-0.5' : rowHeight === 'relaxed' ? 'py-1.5' : 'py-1';
+  const estimatedRowHeight = rowHeight === 'compact' ? 24 : rowHeight === 'relaxed' ? 32 : 28;
 
   const tableContainerRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -1990,7 +2002,7 @@ const ListViewComponent: React.FC<ListViewProps> = ({
                         : 'text-gray-400 hover:text-white hover:bg-white/5'
                     }`}
                   >
-                    {h}
+                    {h === 'relaxed' ? 'cozy' : h}
                   </button>
                 ))}
               </div>

@@ -3011,6 +3011,293 @@ fn set_playback_sleep_inhibit(inhibit: bool) -> Result<bool, String> {
     Ok(true)
 }
 
+#[cfg(target_os = "linux")]
+fn detect_linux_global_menu() -> bool {
+    static HAS_GLOBAL_MENU: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS_GLOBAL_MENU.get_or_init(|| {
+        let gtk_modules = std::env::var("GTK_MODULES").unwrap_or_default().to_ascii_lowercase();
+        let has_module = gtk_modules.contains("appmenu-gtk-module") || gtk_modules.contains("unity-gtk-module");
+        let proxy = std::env::var("UBUNTU_MENUPROXY").unwrap_or_default();
+        let has_proxy = !proxy.is_empty() && proxy != "0";
+
+        // Confirm an AppMenu registrar (KDE Global Menu, vala-panel-appmenu, Unity, Zorin macOS layout)
+        // is actually active on the session DBus so we never hide the in-window menu if no panel exists.
+        let registrar_active = std::process::Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.DBus",
+                "--object-path",
+                "/org/freedesktop/DBus",
+                "--method",
+                "org.freedesktop.DBus.NameHasOwner",
+                "com.canonical.AppMenu.Registrar",
+            ])
+            .output()
+            .ok()
+            .map(|o| {
+                o.status.success()
+                    && String::from_utf8_lossy(&o.stdout)
+                        .to_ascii_lowercase()
+                        .contains("true")
+            })
+            .unwrap_or(false);
+
+        registrar_active && (has_module || has_proxy)
+    })
+}
+
+#[tauri::command]
+fn has_native_global_menu() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        detect_linux_global_menu()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+fn is_wayland_session() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let gdk_backend = std::env::var("GDK_BACKEND").unwrap_or_default().to_ascii_lowercase();
+        if gdk_backend == "x11" {
+            return false;
+        }
+        let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default().to_ascii_lowercase();
+        let has_wayland_display = !std::env::var("WAYLAND_DISPLAY").unwrap_or_default().is_empty();
+        session_type == "wayland" || has_wayland_display
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn build_native_global_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+
+    let mi = |id: &str, text: &str, accel: Option<&str>| {
+        let mut b = MenuItemBuilder::with_id(id, text);
+        if let Some(a) = accel {
+            b = b.accelerator(a);
+        }
+        b.build(app)
+    };
+
+    #[cfg(target_os = "macos")]
+    let app_menu = {
+        let app_about = mi("help_about", "About ClassiTunes", None)?;
+        let app_updates = mi("help_updates", "Check for Updates…", None)?;
+        let app_prefs = mi("edit_options", "Preferences…", Some("Cmd+,"))?;
+        SubmenuBuilder::new(app, "ClassiTunes")
+            .item(&app_about)
+            .item(&app_updates)
+            .separator()
+            .item(&app_prefs)
+            .separator()
+            .item(&PredefinedMenuItem::hide(app, None)?)
+            .item(&PredefinedMenuItem::hide_others(app, None)?)
+            .item(&PredefinedMenuItem::show_all(app, None)?)
+            .separator()
+            .item(&PredefinedMenuItem::quit(app, None)?)
+            .build()?
+    };
+
+    // File Menu
+    let file_new_pl = mi("file_new_playlist", "New Playlist", Some("CmdOrCtrl+N"))?;
+    let file_new_smart = mi("file_new_smart_playlist", "New Smart Playlist…", None)?;
+    let file_new_folder = mi("file_new_folder", "New Playlist Folder", None)?;
+    let file_add_files = mi("file_add_files", "Add Files to Library…", None)?;
+    let file_add_folder = mi("file_add_folder", "Add Folder to Library…", None)?;
+    let file_import_m3u = mi("file_import_m3u", "Import Playlist… (.m3u8)", None)?;
+    let file_export_m3u = mi("file_export_m3u", "Export Playlist… (.m3u8)", None)?;
+    let file_export_csv = mi("file_export_csv", "Export View as CSV…", None)?;
+    let file_refresh = mi("file_refresh_library", "Refresh Library Folder", None)?;
+    let file_reset = mi("file_reset_library", "Reset Library…", None)?;
+    #[cfg(target_os = "macos")]
+    let file_reveal = mi("file_reveal", "Reveal in Finder", None)?;
+    #[cfg(target_os = "linux")]
+    let file_reveal = mi("file_reveal", "Show in File Manager", None)?;
+    let file_eject = mi("file_eject_device", "Eject Connected Device", None)?;
+    let mut file_builder = SubmenuBuilder::new(app, "File")
+        .items(&[&file_new_pl, &file_new_smart, &file_new_folder])
+        .separator()
+        .items(&[&file_add_files, &file_add_folder])
+        .separator()
+        .items(&[&file_import_m3u, &file_export_m3u, &file_export_csv])
+        .separator()
+        .items(&[&file_refresh, &file_reset])
+        .separator()
+        .items(&[&file_reveal, &file_eject]);
+    #[cfg(target_os = "linux")]
+    {
+        let file_exit = mi("file_exit", "Exit", None)?;
+        file_builder = file_builder.separator().item(&file_exit);
+    }
+    let file_menu = file_builder.build()?;
+
+    // Edit Menu
+    let edit_get_info = mi("edit_get_info", "Get Info", Some("CmdOrCtrl+I"))?;
+    let edit_select_all = mi("edit_select_all", "Select All", Some("CmdOrCtrl+A"))?;
+    let edit_select_none = mi("edit_select_none", "Select None", None)?;
+    let edit_delete = mi("edit_delete", "Remove / Delete Selected", None)?;
+    let edit_check_all = mi("edit_check_all", "Toggle Check All", None)?;
+    let mut edit_builder = SubmenuBuilder::new(app, "Edit")
+        .item(&edit_get_info)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, None)?)
+        .item(&PredefinedMenuItem::copy(app, None)?)
+        .item(&PredefinedMenuItem::paste(app, None)?)
+        .separator()
+        .items(&[&edit_select_all, &edit_select_none, &edit_delete])
+        .separator()
+        .item(&edit_check_all);
+    #[cfg(target_os = "linux")]
+    {
+        let edit_options = mi("edit_options", "Options…", Some("Ctrl+,"))?;
+        edit_builder = edit_builder.separator().item(&edit_options);
+    }
+    let edit_menu = edit_builder.build()?;
+
+    // View Menu
+    let view_list = mi("view_list", "As Songs (List View)", None)?;
+    let view_grid = mi("view_grid", "As Albums (Grid View)", None)?;
+    let view_mini = mi("window_mini_player", "Switch to Mini Player", Some("CmdOrCtrl+Shift+M"))?;
+    let view_dups = mi("view_duplicates", "Show Duplicate Items", None)?;
+    let view_exact_dups = mi("view_exact_duplicates", "Show Exact Duplicate Items", None)?;
+    let view_group_albums = mi("view_group_albums", "Toggle Group Albums", None)?;
+    let sort_album = mi("view_sort_album", "Album Title", None)?;
+    let sort_artist = mi("view_sort_artist", "Artist", None)?;
+    let sort_year = mi("view_sort_year", "Year", None)?;
+    let sort_genre = mi("view_sort_genre", "Genre", None)?;
+    let sort_sub = SubmenuBuilder::new(app, "Sort Albums By")
+        .items(&[&sort_album, &sort_artist, &sort_year, &sort_genre])
+        .build()?;
+    let theme_dark = mi("view_theme_dark", "Dark", None)?;
+    let theme_light = mi("view_theme_light", "Light", None)?;
+    let theme_system = mi("view_theme_system", "System Default", None)?;
+    let theme_sub = SubmenuBuilder::new(app, "Appearance")
+        .items(&[&theme_dark, &theme_light, &theme_system])
+        .build()?;
+    let view_menu = SubmenuBuilder::new(app, "View")
+        .items(&[&view_list, &view_grid])
+        .separator()
+        .item(&view_mini)
+        .separator()
+        .items(&[&view_dups, &view_exact_dups])
+        .separator()
+        .item(&view_group_albums)
+        .item(&sort_sub)
+        .separator()
+        .item(&theme_sub)
+        .build()?;
+
+    // Controls Menu
+    let ctrl_play = mi("ctrl_play_pause", "Play / Pause", None)?;
+    let ctrl_stop = mi("ctrl_stop", "Stop", None)?;
+    let ctrl_prev = mi("ctrl_prev", "Previous Track", None)?;
+    let ctrl_next = mi("ctrl_next", "Next Track", None)?;
+    let ctrl_vol_up = mi("ctrl_vol_up", "Volume Up", None)?;
+    let ctrl_vol_down = mi("ctrl_vol_down", "Volume Down", None)?;
+    let ctrl_mute = mi("ctrl_mute", "Mute / Unmute", None)?;
+    let spd_050 = mi("ctrl_speed_0.5", "0.50x", None)?;
+    let spd_075 = mi("ctrl_speed_0.75", "0.75x", None)?;
+    let spd_100 = mi("ctrl_speed_1.0", "1.00x (Normal)", None)?;
+    let spd_125 = mi("ctrl_speed_1.25", "1.25x", None)?;
+    let spd_150 = mi("ctrl_speed_1.5", "1.50x", None)?;
+    let spd_200 = mi("ctrl_speed_2.0", "2.00x", None)?;
+    let speed_sub = SubmenuBuilder::new(app, "Playback Speed")
+        .items(&[&spd_050, &spd_075, &spd_100, &spd_125, &spd_150, &spd_200])
+        .build()?;
+    let ctrl_shuffle = mi("ctrl_shuffle", "Toggle Shuffle", None)?;
+    let rep_off = mi("ctrl_repeat_off", "Off", None)?;
+    let rep_all = mi("ctrl_repeat_all", "Repeat All", None)?;
+    let rep_one = mi("ctrl_repeat_one", "Repeat One", None)?;
+    let repeat_sub = SubmenuBuilder::new(app, "Repeat")
+        .items(&[&rep_off, &rep_all, &rep_one])
+        .build()?;
+    let ctrl_norm = mi("ctrl_norm", "Toggle Audio Normalization", None)?;
+    let ctrl_gain = mi("ctrl_gain", "Toggle Audio Gain", None)?;
+    let controls_menu = SubmenuBuilder::new(app, "Controls")
+        .items(&[&ctrl_play, &ctrl_stop, &ctrl_prev, &ctrl_next])
+        .separator()
+        .items(&[&ctrl_vol_up, &ctrl_vol_down, &ctrl_mute])
+        .item(&speed_sub)
+        .separator()
+        .item(&ctrl_shuffle)
+        .item(&repeat_sub)
+        .separator()
+        .items(&[&ctrl_norm, &ctrl_gain])
+        .build()?;
+
+    // Window Menu
+    let win_eq = mi("window_eq", "10-Band Equalizer", None)?;
+    let win_vis = mi("window_visualizer", "Fullscreen Visualizer", None)?;
+    let win_mini = mi("window_mini_player", "Switch to Mini Player", None)?;
+    let window_menu = SubmenuBuilder::new(app, "Window")
+        .item(&PredefinedMenuItem::minimize(app, None)?)
+        .item(&PredefinedMenuItem::maximize(app, None)?)
+        .separator()
+        .item(&win_mini)
+        .separator()
+        .items(&[&win_eq, &win_vis])
+        .build()?;
+
+    // Help Menu
+    let help_logs = mi("help_logs", "Open Log Directory", None)?;
+    let mut help_builder = SubmenuBuilder::new(app, "Help");
+    #[cfg(target_os = "linux")]
+    {
+        let help_updates = mi("help_updates", "Check for Updates…", None)?;
+        help_builder = help_builder.item(&help_updates);
+    }
+    help_builder = help_builder.item(&help_logs);
+    #[cfg(target_os = "linux")]
+    {
+        let help_about = mi("help_about", "About ClassiTunes", None)?;
+        help_builder = help_builder.separator().item(&help_about);
+    }
+    let help_menu = help_builder.build()?;
+
+    #[cfg(target_os = "macos")]
+    {
+        MenuBuilder::new(app)
+            .items(&[
+                &app_menu,
+                &file_menu,
+                &edit_menu,
+                &view_menu,
+                &controls_menu,
+                &window_menu,
+                &help_menu,
+            ])
+            .build()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        MenuBuilder::new(app)
+            .items(&[
+                &file_menu,
+                &edit_menu,
+                &view_menu,
+                &controls_menu,
+                &window_menu,
+                &help_menu,
+            ])
+            .build()
+    }
+}
+
 pub fn run() {
     // Cap Rayon's global worker pool so metadata scans and device syncs leave
     // headroom for WebView2 UI rendering and the real-time CPAL audio thread
@@ -3064,23 +3351,41 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .setup(|_app| {
             use tauri::Manager;
+            #[cfg(target_os = "macos")]
+            {
+                if let Ok(menu) = build_native_global_menu(_app.handle()) {
+                    let _ = _app.set_menu(menu);
+                }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                if detect_linux_global_menu() {
+                    if let Ok(menu) = build_native_global_menu(_app.handle()) {
+                        let _ = _app.set_menu(menu);
+                    }
+                }
+            }
             let target_window = _app.get_webview_window("main")
                 .or_else(|| _app.webview_windows().into_values().next());
             if let Some(window) = target_window {
                 #[cfg(target_os = "linux")]
                 {
-                    let _ = window.set_decorations(true);
+                    // Use native Linux decorations only when a desktop Global Menu bar is active;
+                    // otherwise stay frameless to emulate the single-plane Windows iTunes 6 titlebar.
+                    if detect_linux_global_menu() {
+                        let _ = window.set_decorations(true);
+                    }
                 }
                 #[cfg(target_os = "windows")]
                 {
                     windows_taskbar::init_windows_taskbar_thumbnail(&window, _app.handle().clone());
                 }
                 // Frontend setupWindowStatePersistence() restores saved bounds and calls window.show()
-                // so the window appears directly at its saved position without jumping. Keep a 1.5s
+                // so the window appears directly at its saved position without jumping. Keep a 5s
                 // safety fallback so the window can never stay hidden if frontend init is delayed.
                 let fallback_win = window.clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    std::thread::sleep(std::time::Duration::from_millis(5000));
                     if !fallback_win.is_visible().unwrap_or(false) {
                         let _ = fallback_win.show();
                     }
@@ -3088,8 +3393,21 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_menu_event(|app_handle, event| {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            {
+                use tauri::Emitter;
+                let _ = app_handle.emit("native-menu-action", event.id().as_ref());
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            {
+                let _ = (app_handle, event);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_os,
+            has_native_global_menu,
+            is_wayland_session,
             convert_wma_to_m4a,
             install_ffmpeg,
             get_audio_stream_port,

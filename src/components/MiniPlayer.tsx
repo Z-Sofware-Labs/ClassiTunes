@@ -16,6 +16,7 @@ import {
 import { audioEngine } from '../services/audioEngine';
 import { MarqueeText } from './MarqueeText';
 import {
+  isTauri,
   tauriClose,
   tauriMinimize,
   tauriStartDragging,
@@ -60,7 +61,19 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
   const [duration, setDuration] = useState<number>(() => audioEngine.getDuration() || currentTrack?.duration || 0);
   const [isDraggingSeek, setIsDraggingSeek] = useState(false);
   const [volume, setVolume] = useState<number>(() => audioEngine.getVolume());
+  const [isWayland, setIsWayland] = useState(false);
   const lastVolumeRef = useRef<number>(volume > 0 ? volume : 0.8);
+
+  useEffect(() => {
+    if (!isTauri() || !platformInfo.isLinux) return;
+    void (async () => {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const wayland = await invoke<boolean>('is_wayland_session');
+        setIsWayland(Boolean(wayland));
+      } catch {}
+    })();
+  }, []);
 
   useEffect(() => {
     setDuration(audioEngine.getDuration() || currentTrack?.duration || 0);
@@ -180,19 +193,30 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
           )}
           <button
             type="button"
-            onClick={onToggleAlwaysOnTop}
-            className={`p-0.5 rounded transition-colors cursor-pointer ${
-              alwaysOnTop
-                ? isLight
-                  ? 'bg-blue-600/15 text-blue-700'
-                  : 'bg-cyan-500/20 text-cyan-400'
-                : isLight
-                  ? 'hover:bg-black/10 text-gray-600'
-                  : 'hover:bg-white/10 text-gray-400'
+            disabled={isWayland}
+            onClick={() => {
+              if (!isWayland) onToggleAlwaysOnTop();
+            }}
+            className={`p-0.5 rounded transition-colors ${
+              isWayland
+                ? 'opacity-35 cursor-not-allowed text-gray-500'
+                : alwaysOnTop
+                  ? isLight
+                    ? 'bg-blue-600/15 text-blue-700 cursor-pointer'
+                    : 'bg-cyan-500/20 text-cyan-400 cursor-pointer'
+                  : isLight
+                    ? 'hover:bg-black/10 text-gray-600 cursor-pointer'
+                    : 'hover:bg-white/10 text-gray-400 cursor-pointer'
             }`}
-            title={alwaysOnTop ? 'Unpin Always on Top' : 'Pin Always on Top'}
+            title={
+              isWayland
+                ? 'Always on Top is not supported by Wayland (use Alt+Space → Always on Top)'
+                : alwaysOnTop
+                  ? 'Unpin Always on Top'
+                  : 'Pin Always on Top'
+            }
           >
-            {alwaysOnTop ? <Pin className="w-3 h-3" /> : <PinOff className="w-3 h-3" />}
+            {isWayland ? <PinOff className="w-3 h-3" /> : alwaysOnTop ? <Pin className="w-3 h-3" /> : <PinOff className="w-3 h-3" />}
           </button>
         </div>
 

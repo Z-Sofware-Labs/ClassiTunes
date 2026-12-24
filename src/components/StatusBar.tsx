@@ -20,6 +20,7 @@ interface StatusBarProps {
   onToggleTheme?: () => void;
   onExportCsv?: () => void;
   isDeviceView?: boolean;
+  hideMenuBarButtons?: boolean;
 }
 
 const StatusBarComponent: React.FC<StatusBarProps> = ({
@@ -36,6 +37,7 @@ const StatusBarComponent: React.FC<StatusBarProps> = ({
   theme = 'dark',
   onExportCsv,
   isDeviceView = false,
+  hideMenuBarButtons = false,
 }) => {
   const [showCoverPreview, setShowCoverPreview] = useState(false);
   const [showSpeedPopover, setShowSpeedPopover] = useState(false);
@@ -135,57 +137,61 @@ const StatusBarComponent: React.FC<StatusBarProps> = ({
 
       {/* Right Quick Toggles */}
       <div className="flex items-center gap-1.5 min-w-[180px] justify-end relative">
-        {/* Export Playlist CSV Button */}
-        <button
-          onClick={handleExport}
-          disabled={isDeviceView}
-          className={`p-1 rounded transition-all flex items-center justify-center ${
-            isDeviceView
-              ? 'opacity-30 cursor-not-allowed text-gray-500'
-              : exportFeedback
-              ? 'text-emerald-500 bg-emerald-500/10'
-              : isLight
-              ? 'hover:bg-black/10 text-gray-700 hover:text-emerald-600'
-              : 'hover:bg-white/10 text-gray-400 hover:text-emerald-400'
-          }`}
-          title={isDeviceView ? 'CSV export disabled for device view' : exportFeedback ? 'Exported to Desktop!' : 'Export current playlist as CSV to Desktop'}
-          aria-label="Export as CSV"
-        >
-          {exportFeedback ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
-        </button>
+        {!hideMenuBarButtons && (
+          <>
+            {/* Export Playlist CSV Button */}
+            <button
+              onClick={handleExport}
+              disabled={isDeviceView}
+              className={`p-1 rounded transition-all flex items-center justify-center ${
+                isDeviceView
+                  ? 'opacity-30 cursor-not-allowed text-gray-500'
+                  : exportFeedback
+                  ? 'text-emerald-500 bg-emerald-500/10'
+                  : isLight
+                  ? 'hover:bg-black/10 text-gray-700 hover:text-emerald-600'
+                  : 'hover:bg-white/10 text-gray-400 hover:text-emerald-400'
+              }`}
+              title={isDeviceView ? 'CSV export disabled for device view' : exportFeedback ? 'Exported to Desktop!' : 'Export current playlist as CSV to Desktop'}
+              aria-label="Export as CSV"
+            >
+              {exportFeedback ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
+            </button>
 
-        {/* Options Button */}
-        <button
-          onClick={onOpenOptions}
-          className={`p-1 rounded transition-all ${isLight ? 'hover:bg-black/10 text-gray-700 hover:text-blue-600' : 'hover:bg-white/10 text-gray-400 hover:text-white'
-            }`}
-          title="Options"
-          aria-label="Options"
-        >
-          <Settings className="w-3.5 h-3.5" />
-        </button>
+            {/* Options Button */}
+            <button
+              onClick={onOpenOptions}
+              className={`p-1 rounded transition-all ${isLight ? 'hover:bg-black/10 text-gray-700 hover:text-blue-600' : 'hover:bg-white/10 text-gray-400 hover:text-white'
+                }`}
+              title="Options"
+              aria-label="Options"
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
 
-        {/* About ClassiTunes Button */}
-        <button
-          onClick={onOpenAbout}
-          className={`p-1 rounded transition-all ${isLight ? 'hover:bg-black/10 text-gray-700 hover:text-blue-600' : 'hover:bg-white/10 text-gray-400 hover:text-white'
-            }`}
-          title="About ClassiTunes"
-        >
-          <Info className="w-3.5 h-3.5" />
-        </button>
+            {/* About ClassiTunes Button */}
+            <button
+              onClick={onOpenAbout}
+              className={`p-1 rounded transition-all ${isLight ? 'hover:bg-black/10 text-gray-700 hover:text-blue-600' : 'hover:bg-white/10 text-gray-400 hover:text-white'
+                }`}
+              title="About ClassiTunes"
+            >
+              <Info className="w-3.5 h-3.5" />
+            </button>
 
-        {/* Tauri Scan Logs */}
-        <button
-          onClick={async () => {
-            await openLogDirectory();
-          }}
-          className={`p-1 rounded transition-all ${isLight ? 'hover:bg-black/10 text-orange-600' : 'hover:bg-white/10 text-orange-400 hover:text-orange-300'
-            }`}
-          title="Open Log Directory"
-        >
-          <FileText className="w-3.5 h-3.5" />
-        </button>
+            {/* Tauri Scan Logs */}
+            <button
+              onClick={async () => {
+                await openLogDirectory();
+              }}
+              className={`p-1 rounded transition-all ${isLight ? 'hover:bg-black/10 text-orange-600' : 'hover:bg-white/10 text-orange-400 hover:text-orange-300'
+                }`}
+              title="Open Log Directory"
+            >
+              <FileText className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
 
         {/* Playback Speed Button & Popover */}
         <div className="relative" ref={speedPopoverRef}>
