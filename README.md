@@ -18,7 +18,7 @@
   </p>
 
   <br />
-  <img src="assets/screenshot.png" alt="ClassiTunes Application Screenshot" width="920" style="border-radius: 8px; box-shadow: 0 4px 24px rgba(0,0,0,0.5);" />
+  <img src="assets/screenshot.jpg" alt="ClassiTunes Application Screenshot" width="920" style="border-radius: 8px; box-shadow: 0 4px 24px rgba(0,0,0,0.5);" />
 </div>
 
 ---
