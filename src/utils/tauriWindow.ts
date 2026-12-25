@@ -1437,6 +1437,17 @@ export async function dbGetAllTracks(): Promise<any[] | null> {
   }
 }
 
+export async function dbGetTrackLyrics(trackId: string): Promise<string | null> {
+  if (!isTauri() || !trackId) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<string | null>('db_get_track_lyrics', { trackId });
+  } catch (e) {
+    console.warn('db_get_track_lyrics failed:', e);
+    return null;
+  }
+}
+
 export async function dbSaveTracksBatch(tracks: any[]): Promise<boolean> {
   if (!isTauri()) return false;
   try {

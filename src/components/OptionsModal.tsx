@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { 
-  X, Settings, FolderOpen, Check, RefreshCw, FolderSearch, Trash2, 
+  X, Settings, FolderOpen, RefreshCw, FolderSearch, Trash2, 
   AlertTriangle, Sliders, HardDrive, Play, Palette, Cpu,
   ArrowDownCircle, CheckCircle2, Loader2, Sparkles, AlertCircle,
   Volume2, Disc
@@ -646,64 +646,56 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
             <div className="space-y-2.5 animate-in fade-in duration-100">
               <h3 className="text-[11px] text-gray-500 font-bold uppercase tracking-wider">Theme & Interface</h3>
               <div className={`rounded-lg border p-3.5 ${isLight ? 'bg-white border-gray-300' : 'bg-[#202020] border-[#333]'}`}>
-                <label className="block font-semibold mb-2">Theme Preference</label>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {(['system', 'dark', 'light'] as ThemePreference[]).map(option => (
-                    <button
-                      key={option}
-                      type="button"
-                      onClick={() => update('defaultTheme', option)}
-                      className={`px-3 py-2 rounded-md border capitalize text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${draft.defaultTheme === option
-                        ? isLight
-                          ? 'bg-blue-100 border-blue-400 text-blue-800 shadow-sm font-bold'
-                          : 'bg-blue-700 border-blue-600 text-white shadow-sm font-bold'
-                        : isLight
-                          ? 'bg-gray-50 border-gray-300 hover:bg-gray-100'
-                          : 'bg-[#181818] border-[#3a3a3a] hover:bg-[#252525]'
-                        }`}
-                    >
-                      {draft.defaultTheme === option && <Check className="w-3.5 h-3.5" />}
-                      {option}
-                    </button>
-                  ))}
+                <div className="flex items-center justify-between gap-4">
+                  <label htmlFor="theme-preference-select" className="font-semibold text-xs">
+                    Theme Preference
+                  </label>
+                  <select
+                    id="theme-preference-select"
+                    value={draft.defaultTheme}
+                    onChange={e => update('defaultTheme', e.target.value as ThemePreference)}
+                    className={`w-48 px-2.5 py-1.5 rounded-md border outline-none text-[11px] font-medium cursor-pointer ${
+                      isLight
+                        ? 'bg-gray-50 border-gray-300 focus:border-blue-500 text-gray-800'
+                        : 'bg-[#151515] border-[#3a3a3a] focus:border-cyan-500 text-gray-200'
+                    }`}
+                  >
+                    <option value="system">System Default</option>
+                    <option value="dark">Classic Dark</option>
+                    <option value="light">Silver Light</option>
+                  </select>
                 </div>
-                <p className={`mt-2.5 text-[10px] leading-relaxed ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
-                  Select <b>System</b> to follow your operating system appearance, or lock ClassiTunes into Classic Dark or Silver Light mode.
+                <p className={`mt-2 text-[10px] leading-relaxed ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+                  Select <b>System Default</b> to follow your operating system appearance, or lock ClassiTunes into Classic Dark or Silver Light mode.
                 </p>
               </div>
 
               {/* List View Density */}
               <div className={`rounded-lg border p-3.5 ${isLight ? 'bg-white border-gray-300' : 'bg-[#202020] border-[#333]'}`}>
-                <label className="block font-semibold mb-2">List View Density</label>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {(['compact', 'normal', 'cozy'] as ListViewDensity[]).map(option => {
-                    const currentDensity = draft.listViewDensity || 'normal';
-                    const isActive = currentDensity === option;
-                    return (
-                      <button
-                        key={option}
-                        type="button"
-                        onClick={() => {
-                          const next = { ...draft, listViewDensity: option };
-                          setDraft(next);
-                          onSave(next);
-                        }}
-                        className={`px-3 py-2 rounded-md border capitalize text-xs font-medium flex items-center justify-center gap-1.5 transition-all cursor-pointer ${isActive
-                          ? isLight
-                            ? 'bg-blue-100 border-blue-400 text-blue-800 shadow-sm font-bold'
-                            : 'bg-blue-700 border-blue-600 text-white shadow-sm font-bold'
-                          : isLight
-                            ? 'bg-gray-50 border-gray-300 hover:bg-gray-100'
-                            : 'bg-[#181818] border-[#3a3a3a] hover:bg-[#252525]'
-                          }`}
-                      >
-                        {isActive && <Check className="w-3.5 h-3.5" />}
-                        {option}
-                      </button>
-                    );
-                  })}
+                <div className="flex items-center justify-between gap-4">
+                  <label htmlFor="list-view-density-select" className="font-semibold text-xs">
+                    List View Density
+                  </label>
+                  <select
+                    id="list-view-density-select"
+                    value={draft.listViewDensity || 'normal'}
+                    onChange={e => {
+                      const next = { ...draft, listViewDensity: e.target.value as ListViewDensity };
+                      setDraft(next);
+                      onSave(next);
+                    }}
+                    className={`w-48 px-2.5 py-1.5 rounded-md border outline-none text-[11px] font-medium cursor-pointer ${
+                      isLight
+                        ? 'bg-gray-50 border-gray-300 focus:border-blue-500 text-gray-800'
+                        : 'bg-[#151515] border-[#3a3a3a] focus:border-cyan-500 text-gray-200'
+                    }`}
+                  >
+                    <option value="compact">Compact</option>
+                    <option value="normal">Normal (Default)</option>
+                    <option value="cozy">Cozy</option>
+                  </select>
                 </div>
-                <p className={`mt-2.5 text-[10px] leading-relaxed ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+                <p className={`mt-2 text-[10px] leading-relaxed ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
                   Choose <b>Compact</b> for the tightest rows, <b>Normal</b> for the default spacing, or <b>Cozy</b> for wider row spacing.
                 </p>
               </div>

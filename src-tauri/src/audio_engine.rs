@@ -8,7 +8,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex, OnceLock,
+    Arc, Condvar, Mutex, OnceLock,
 };
 
 static ATOMIC_CURRENT_TIME_MS: AtomicU64 = AtomicU64::new(0);
@@ -219,16 +219,171 @@ impl EqChain {
     }
 }
 
-struct DeckDecoder {
-    format: Box<dyn FormatReader>,
-    decoder: Box<dyn AudioDecoder>,
-    track_id: u32,
+/// Maximum pre-decoded stereo PCM frames kept ahead of playback (~4.0s @ 48 kHz ≈ 1.5 MB).
+const PCM_RING_CAPACITY: usize = 192_000;
+/// Wake the background decoder thread whenever buffered PCM drops below ~2.0s.
+const PCM_RING_LOW_WATER: usize = 96_000;
+/// Initial frames decoded synchronously during `open()` so playback starts immediately (~0.75–1.0s).
+const PCM_INITIAL_PREFILL: usize = 44_100;
+/// Frames decoded per background batch outside any lock (~185ms @ 44.1 kHz).
+const PCM_DECODE_BATCH: usize = 8_192;
+/// Local consumer micro-buffer refill chunk (reduces ring-mutex touches to ~once per 85ms).
+const LOCAL_PULL_CHUNK: usize = 8_192;
+
+struct PcmRing {
+    fifo: VecDeque<(f32, f32)>,
     sample_rate: u32,
+    eof: bool,
+    shutdown: bool,
+    pending_seek: Option<f64>,
+}
+
+/// Decodes at least `min_frames` stereo PCM frames from Symphonia into `out_batch`.
+/// Runs strictly OFF the real-time CPAL audio callback (either during `open()` or on the
+/// dedicated background decoder thread) and NEVER holds any audio mutex during I/O or decoding.
+fn decode_frames_into(
+    format: &mut Box<dyn FormatReader>,
+    decoder: &mut Box<dyn AudioDecoder>,
+    track_id: u32,
+    sample_rate: &mut u32,
+    interleaved_scratch: &mut Vec<f32>,
+    out_batch: &mut Vec<(f32, f32)>,
+    min_frames: usize,
+) -> Result<bool, String> {
+    let mut consecutive_decode_errors: u32 = 0;
+    let mut reached_eof = false;
+
+    while out_batch.len() < min_frames {
+        match format.next_packet() {
+            Ok(Some(packet)) => {
+                if packet.track_id != track_id {
+                    continue;
+                }
+                match decoder.decode(&packet) {
+                    Ok(decoded) => {
+                        consecutive_decode_errors = 0;
+                        let frames = decoded.frames();
+                        let planes = decoded.num_planes();
+                        if frames == 0 || planes == 0 {
+                            continue;
+                        }
+                        *sample_rate = decoded.spec().rate();
+                        let total_samples = decoded.samples_interleaved();
+                        interleaved_scratch.resize(total_samples, 0.0);
+                        decoded.copy_to_slice_interleaved(&mut *interleaved_scratch);
+
+                        if planes == 1 {
+                            for &s in &interleaved_scratch[..frames] {
+                                out_batch.push((s, s));
+                            }
+                        } else {
+                            for chunk in interleaved_scratch.chunks_exact(planes) {
+                                out_batch.push((chunk[0], chunk[1]));
+                            }
+                        }
+                    }
+                    Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::IoError(_)) => {
+                        consecutive_decode_errors += 1;
+                        if consecutive_decode_errors >= 32 {
+                            reached_eof = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(SymphoniaError::ResetRequired) => {
+                        decoder.reset();
+                        continue;
+                    }
+                    Err(e) => {
+                        return Err(format!("Decode error: {e}"));
+                    }
+                }
+            }
+            Ok(None) => {
+                reached_eof = true;
+                break;
+            }
+            Err(SymphoniaError::IoError(ref err))
+                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                reached_eof = true;
+                break;
+            }
+            Err(_) => {
+                reached_eof = true;
+                break;
+            }
+        }
+    }
+
+    Ok(reached_eof)
+}
+
+fn seek_symphonia_format(
+    format: &mut Box<dyn FormatReader>,
+    decoder: &mut Box<dyn AudioDecoder>,
+    track_id: u32,
     time_base: Option<TimeBase>,
     duration_secs: f64,
+    seconds: f64,
+) -> bool {
+    let clamped = if duration_secs > 0.0 {
+        seconds.clamp(0.0, duration_secs)
+    } else {
+        seconds.max(0.0)
+    };
+    let target_time = Time::try_from_secs_f64(clamped).unwrap_or(Time::ZERO);
+
+    let mut seek_ok = format
+        .seek(
+            SeekMode::Accurate,
+            SeekTo::Time {
+                time: target_time,
+                track_id: Some(track_id),
+            },
+        )
+        .is_ok();
+
+    if !seek_ok {
+        seek_ok = format
+            .seek(
+                SeekMode::Coarse,
+                SeekTo::Time {
+                    time: target_time,
+                    track_id: Some(track_id),
+                },
+            )
+            .is_ok();
+    }
+
+    if !seek_ok {
+        if let Some(tb) = time_base {
+            if let Some(ts) = tb.calc_timestamp(target_time) {
+                seek_ok = format
+                    .seek(
+                        SeekMode::Coarse,
+                        SeekTo::Timestamp { ts, track_id },
+                    )
+                    .is_ok();
+            }
+        }
+    }
+
+    if seek_ok {
+        decoder.reset();
+    }
+    seek_ok
+}
+
+struct DeckDecoder {
+    ring: Arc<(Mutex<PcmRing>, Condvar)>,
+    decoder_thread: Option<std::thread::JoinHandle<()>>,
+    /// Consumer-only micro-buffer so the real-time CPAL callback never performs disk I/O
+    /// or decoding and only touches the ring mutex once every ~85ms.
+    local_buf: VecDeque<(f32, f32)>,
+    sample_rate: u32,
+    duration_secs: f64,
     current_time_secs: f64,
-    fifo: VecDeque<(f32, f32)>,
-    interleaved_scratch: Vec<f32>,
     prev_src_sample: Option<(f32, f32)>,
     curr_src_sample: Option<(f32, f32)>,
     resample_pos: f64,
@@ -236,7 +391,34 @@ struct DeckDecoder {
     normalization_gain: f32,
 }
 
+impl Drop for DeckDecoder {
+    fn drop(&mut self) {
+        // Non-blocking shutdown signal so dropping a deck inside the CPAL callback
+        // (e.g. when crossfade completes) never blocks the real-time audio thread.
+        let (lock, cvar) = &*self.ring;
+        if let Ok(mut guard) = lock.lock() {
+            guard.shutdown = true;
+            cvar.notify_all();
+        }
+    }
+}
+
 impl DeckDecoder {
+    /// Signals the background decoder thread to exit and waits for it to drop its `File` handle.
+    /// Must only be called AFTER releasing `ENGINE_STATE` so we never block the CPAL callback.
+    fn shutdown_and_join(mut self) {
+        {
+            let (lock, cvar) = &*self.ring;
+            if let Ok(mut guard) = lock.lock() {
+                guard.shutdown = true;
+                cvar.notify_all();
+            }
+        }
+        if let Some(handle) = self.decoder_thread.take() {
+            let _ = handle.join();
+        }
+    }
+
     fn open(file_path: &str, replay_gain_db: Option<f64>, normalization_enabled: bool) -> Result<Self, String> {
         let resolved_path = crate::mp3_device::resolve_device_or_local_file_path(file_path)?;
         let path = Path::new(&resolved_path);
@@ -252,7 +434,7 @@ impl DeckDecoder {
         let fmt_opts = FormatOptions::default().seek_index_fill_period_ms(500);
         let meta_opts: MetadataOptions = Default::default();
 
-        let format = symphonia::default::get_probe()
+        let mut format = symphonia::default::get_probe()
             .probe(&hint, mss, fmt_opts, meta_opts)
             .map_err(|e| format!("Unsupported container/format: {e}"))?;
 
@@ -270,7 +452,7 @@ impl DeckDecoder {
             .ok_or_else(|| "Missing audio codec parameters".to_string())?
             .clone();
 
-        let sample_rate = audio_params.sample_rate.unwrap_or(44100);
+        let mut sample_rate = audio_params.sample_rate.unwrap_or(44100);
 
         let duration_secs = track
             .duration
@@ -284,7 +466,7 @@ impl DeckDecoder {
             .unwrap_or(0.0);
 
         let dec_opts = AudioDecoderOptions::default();
-        let decoder = symphonia::default::get_codecs()
+        let mut decoder = symphonia::default::get_codecs()
             .make_audio_decoder(&audio_params, &dec_opts)
             .map_err(|e| format!("Unsupported audio codec: {e}"))?;
 
@@ -303,26 +485,150 @@ impl DeckDecoder {
             1.0
         };
 
-        let mut deck = Self {
-            format,
-            decoder,
+        // Pre-decode ~1 second synchronously off the audio thread so playback starts instantaneously
+        let mut interleaved_scratch = Vec::with_capacity(16384);
+        let mut initial_batch = Vec::with_capacity(PCM_INITIAL_PREFILL + 4096);
+        let initial_eof = decode_frames_into(
+            &mut format,
+            &mut decoder,
             track_id,
+            &mut sample_rate,
+            &mut interleaved_scratch,
+            &mut initial_batch,
+            PCM_INITIAL_PREFILL,
+        )?;
+
+        let mut initial_fifo = VecDeque::with_capacity(PCM_RING_CAPACITY + PCM_DECODE_BATCH);
+        initial_fifo.extend(initial_batch.drain(..));
+
+        let ring = Arc::new((
+            Mutex::new(PcmRing {
+                fifo: initial_fifo,
+                sample_rate,
+                eof: initial_eof,
+                shutdown: false,
+                pending_seek: None,
+            }),
+            Condvar::new(),
+        ));
+
+        // Spawn dedicated background decoder thread that keeps a 4-second PCM cushion ahead of
+        // playback completely outside the real-time CPAL audio callback.
+        let ring_bg = ring.clone();
+        let bg_sample_rate = sample_rate;
+        let decoder_thread = std::thread::Builder::new()
+            .name("classitunes-deck-decoder".to_string())
+            .spawn(move || {
+                let mut cur_sr = bg_sample_rate;
+                let mut local_eof = initial_eof;
+                let mut batch: Vec<(f32, f32)> = Vec::with_capacity(PCM_DECODE_BATCH + 4096);
+                let (lock, cvar) = &*ring_bg;
+
+                loop {
+                    let seek_req = {
+                        let Ok(mut guard) = lock.lock() else {
+                            break;
+                        };
+                        if guard.shutdown {
+                            break;
+                        }
+                        if let Some(target_secs) = guard.pending_seek.take() {
+                            guard.fifo.clear();
+                            guard.eof = false;
+                            Some(target_secs)
+                        } else if local_eof || guard.fifo.len() >= PCM_RING_CAPACITY {
+                            // Ring is full or at EOF: sleep until consumer drains below low-water mark,
+                            // a seek arrives, or shutdown is signaled.
+                            let _ = cvar.wait_timeout(guard, std::time::Duration::from_millis(50));
+                            continue;
+                        } else {
+                            None
+                        }
+                    };
+
+                    if let Some(target_secs) = seek_req {
+                        // Execute blocking disk seek + initial refill completely OUTSIDE any mutex
+                        let _ = seek_symphonia_format(
+                            &mut format,
+                            &mut decoder,
+                            track_id,
+                            time_base,
+                            duration_secs,
+                            target_secs,
+                        );
+                        batch.clear();
+                        local_eof = match decode_frames_into(
+                            &mut format,
+                            &mut decoder,
+                            track_id,
+                            &mut cur_sr,
+                            &mut interleaved_scratch,
+                            &mut batch,
+                            PCM_DECODE_BATCH,
+                        ) {
+                            Ok(eof) => eof,
+                            Err(_) => true,
+                        };
+                        if let Ok(mut guard) = lock.lock() {
+                            if guard.shutdown {
+                                break;
+                            }
+                            if guard.pending_seek.is_none() {
+                                guard.fifo.extend(batch.drain(..));
+                                guard.sample_rate = cur_sr;
+                                guard.eof = local_eof;
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Decode next batch completely OUTSIDE any mutex
+                    batch.clear();
+                    local_eof = match decode_frames_into(
+                        &mut format,
+                        &mut decoder,
+                        track_id,
+                        &mut cur_sr,
+                        &mut interleaved_scratch,
+                        &mut batch,
+                        PCM_DECODE_BATCH,
+                    ) {
+                        Ok(eof) => eof,
+                        Err(_) => true,
+                    };
+
+                    if let Ok(mut guard) = lock.lock() {
+                        if guard.shutdown {
+                            break;
+                        }
+                        // If a seek arrived while we were decoding, discard this stale batch
+                        if guard.pending_seek.is_some() {
+                            batch.clear();
+                            continue;
+                        }
+                        guard.fifo.extend(batch.drain(..));
+                        guard.sample_rate = cur_sr;
+                        guard.eof = local_eof;
+                    } else {
+                        break;
+                    }
+                }
+            })
+            .ok();
+
+        Ok(Self {
+            ring,
+            decoder_thread,
+            local_buf: VecDeque::with_capacity(LOCAL_PULL_CHUNK * 2),
             sample_rate,
-            time_base,
             duration_secs,
             current_time_secs: 0.0,
-            fifo: VecDeque::with_capacity(65536),
-            interleaved_scratch: Vec::with_capacity(16384),
             prev_src_sample: None,
             curr_src_sample: None,
             resample_pos: 0.0,
             eof: false,
             normalization_gain,
-        };
-
-        // Pre-decode deep buffer (at least ~0.5-1.0s of frames) to ensure smooth immediate start
-        deck.refill_fifo(32768)?;
-        Ok(deck)
+        })
     }
 
     fn seek(&mut self, seconds: f64) {
@@ -331,150 +637,61 @@ impl DeckDecoder {
         } else {
             seconds.max(0.0)
         };
-        let target_time = Time::try_from_secs_f64(clamped).unwrap_or(Time::ZERO);
+        self.local_buf.clear();
+        self.prev_src_sample = None;
+        self.curr_src_sample = None;
+        self.resample_pos = 0.0;
+        self.eof = false;
+        self.current_time_secs = clamped;
 
-        let mut seek_ok = self
-            .format
-            .seek(
-                SeekMode::Accurate,
-                SeekTo::Time {
-                    time: target_time,
-                    track_id: Some(self.track_id),
-                },
-            )
-            .is_ok();
-
-        if !seek_ok {
-            seek_ok = self
-                .format
-                .seek(
-                    SeekMode::Coarse,
-                    SeekTo::Time {
-                        time: target_time,
-                        track_id: Some(self.track_id),
-                    },
-                )
-                .is_ok();
-        }
-
-        if !seek_ok {
-            if let Some(tb) = self.time_base {
-                if let Some(ts) = tb.calc_timestamp(target_time) {
-                    seek_ok = self
-                        .format
-                        .seek(
-                            SeekMode::Coarse,
-                            SeekTo::Timestamp {
-                                ts,
-                                track_id: self.track_id,
-                            },
-                        )
-                        .is_ok();
-                }
-            }
-        }
-
-        if seek_ok {
-            self.decoder.reset();
-            self.fifo.clear();
-            self.prev_src_sample = None;
-            self.curr_src_sample = None;
-            self.resample_pos = 0.0;
-            self.eof = false;
-            self.current_time_secs = clamped;
+        // Dispatch seek asynchronously to the background decoder thread so ENGINE_STATE
+        // is never held across a blocking disk seek.
+        let (lock, cvar) = &*self.ring;
+        if let Ok(mut guard) = lock.lock() {
+            guard.fifo.clear();
+            guard.eof = false;
+            guard.pending_seek = Some(clamped);
+            cvar.notify_one();
         }
     }
 
-    fn refill_fifo(&mut self, min_frames: usize) -> Result<(), String> {
-        let mut consecutive_decode_errors: u32 = 0;
-        while self.fifo.len() < min_frames && !self.eof {
-            match self.format.next_packet() {
-                Ok(Some(packet)) => {
-                    if packet.track_id != self.track_id {
-                        continue;
-                    }
-                    if let Some(tb) = self.time_base {
-                        if let Some(t) = tb.calc_time(packet.pts) {
-                            let pkt_secs = t.as_secs_f64();
-                            if pkt_secs >= 0.0 {
-                                // Account for frames still sitting in the FIFO
-                                let fifo_secs =
-                                    self.fifo.len() as f64 / self.sample_rate.max(1) as f64;
-                                self.current_time_secs = (pkt_secs - fifo_secs).max(0.0);
-                            }
-                        }
-                    }
+    /// Pulls pre-decoded PCM frames from the background ring buffer into `local_buf`.
+    /// Never performs disk I/O or decoding; holds the ring mutex only for microseconds.
+    fn pull_from_ring(&mut self) {
+        let (lock, cvar) = &*self.ring;
+        let guard_opt = if self.local_buf.is_empty() {
+            lock.lock().ok()
+        } else {
+            lock.try_lock().ok()
+        };
+        let Some(mut guard) = guard_opt else {
+            return;
+        };
 
-                    match self.decoder.decode(&packet) {
-                        Ok(decoded) => {
-                            consecutive_decode_errors = 0;
-                            let frames = decoded.frames();
-                            let planes = decoded.num_planes();
-                            if frames == 0 || planes == 0 {
-                                continue;
-                            }
-                            self.sample_rate = decoded.spec().rate();
-                            let total_samples = decoded.samples_interleaved();
-                            self.interleaved_scratch.resize(total_samples, 0.0);
-                            decoded.copy_to_slice_interleaved(&mut self.interleaved_scratch);
-
-                            if planes == 1 {
-                                for &s in &self.interleaved_scratch[..frames] {
-                                    self.fifo.push_back((s, s));
-                                }
-                            } else {
-                                for chunk in self.interleaved_scratch.chunks_exact(planes) {
-                                    self.fifo.push_back((chunk[0], chunk[1]));
-                                }
-                            }
-                        }
-                        Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::IoError(_)) => {
-                            consecutive_decode_errors += 1;
-                            if consecutive_decode_errors >= 32 {
-                                self.eof = true;
-                                break;
-                            }
-                            continue;
-                        }
-                        Err(SymphoniaError::ResetRequired) => {
-                            self.decoder.reset();
-                            continue;
-                        }
-                        Err(e) => {
-                            return Err(format!("Decode error: {e}"));
-                        }
-                    }
-                }
-                Ok(None) => {
-                    self.eof = true;
-                    break;
-                }
-                Err(SymphoniaError::IoError(ref err))
-                    if err.kind() == std::io::ErrorKind::UnexpectedEof =>
-                {
-                    self.eof = true;
-                    break;
-                }
-                Err(_) => {
-                    self.eof = true;
-                    break;
-                }
-            }
+        self.sample_rate = guard.sample_rate;
+        let to_take = guard.fifo.len().min(LOCAL_PULL_CHUNK);
+        if to_take > 0 {
+            self.local_buf.extend(guard.fifo.drain(..to_take));
         }
-        Ok(())
+
+        if guard.fifo.len() < PCM_RING_LOW_WATER && !guard.eof {
+            cvar.notify_one();
+        }
+
+        self.eof = guard.eof && guard.fifo.is_empty() && guard.pending_seek.is_none();
     }
 
-    /// Pull next stereo frame at output_sample_rate using fractional linear interpolation if rates differ or speed != 1.0
+    /// Pull next stereo frame at output_sample_rate using fractional linear interpolation if rates differ or speed != 1.0.
+    /// Runs on the real-time CPAL audio callback with ZERO disk I/O and ZERO Symphonia decoding.
     fn next_frame(&mut self, output_sample_rate: u32, speed: f64) -> Option<(f32, f32)> {
-        // Keep a deep cushion in the FIFO so OS context-switching or brief disk stalls never starve audio
-        if self.fifo.len() < 24576 && !self.eof {
-            let _ = self.refill_fifo(49152);
+        if self.local_buf.len() < 2048 && !self.eof {
+            self.pull_from_ring();
         }
 
         let speed = if speed > 0.05 { speed } else { 1.0 };
 
         if (speed - 1.0).abs() < 0.001 && (self.sample_rate == output_sample_rate || output_sample_rate == 0) {
-            let sample = self.fifo.pop_front()?;
+            let sample = self.local_buf.pop_front()?;
             let dt = 1.0 / output_sample_rate.max(1) as f64;
             self.current_time_secs += dt;
             return Some(sample);
@@ -485,10 +702,10 @@ impl DeckDecoder {
         let step = (self.sample_rate as f64 / output_sample_rate.max(1) as f64) * speed;
 
         if self.prev_src_sample.is_none() {
-            self.prev_src_sample = self.fifo.pop_front();
+            self.prev_src_sample = self.local_buf.pop_front();
         }
         if self.curr_src_sample.is_none() {
-            self.curr_src_sample = self.fifo.pop_front().or(self.prev_src_sample);
+            self.curr_src_sample = self.local_buf.pop_front().or(self.prev_src_sample);
         }
 
         let prev = self.prev_src_sample?;
@@ -505,10 +722,10 @@ impl DeckDecoder {
         while self.resample_pos >= 1.0 {
             self.resample_pos -= 1.0;
             self.prev_src_sample = self.curr_src_sample;
-            if self.fifo.len() < 8192 && !self.eof {
-                let _ = self.refill_fifo(32768);
+            if self.local_buf.len() < 1024 && !self.eof {
+                self.pull_from_ring();
             }
-            if let Some(next_s) = self.fifo.pop_front() {
+            if let Some(next_s) = self.local_buf.pop_front() {
                 self.curr_src_sample = Some(next_s);
             } else {
                 self.prev_src_sample = None;
@@ -521,7 +738,7 @@ impl DeckDecoder {
     }
 
     fn is_finished(&self) -> bool {
-        self.eof && self.fifo.is_empty() && self.prev_src_sample.is_none()
+        self.eof && self.local_buf.is_empty() && self.prev_src_sample.is_none()
     }
 }
 
@@ -545,7 +762,6 @@ pub struct EngineSharedState {
     output_sample_rate: u32,
     output_channels: usize,
     visualizer_ring: VecDeque<f32>,
-    prev_fft_bins: [f32; 128],
     /// Last rendered stereo sample pair (used for soft sample-hold or zero-crossing interpolation on underrun)
     last_rendered_sample: (f32, f32),
 }
@@ -566,7 +782,6 @@ impl EngineSharedState {
             output_sample_rate,
             output_channels,
             visualizer_ring: VecDeque::with_capacity(512),
-            prev_fft_bins: [0.0; 128],
             last_rendered_sample: (0.0, 0.0),
         }
     }
@@ -956,13 +1171,19 @@ pub fn native_audio_play(file_path: String, replay_gain_db: Option<f64>) -> Resu
     let deck = DeckDecoder::open(&file_path, replay_gain_db, norm_enabled)?;
     let duration = deck.duration_secs;
 
-    let mut guard = state_arc.lock().map_err(|_| "Mutex poisoned")?;
-    guard.crossfade = None;
-    guard.active_deck = Some(deck);
-    guard.paused = false;
-    guard.ended_flag = false;
-    ATOMIC_ENDED.store(false, Ordering::Release);
-    publish_atomic_state(0.0, duration, false, false);
+    let (old_deck, old_xf) = {
+        let mut guard = state_arc.lock().map_err(|_| "Mutex poisoned")?;
+        let prev_xf = guard.crossfade.take();
+        let prev_deck = guard.active_deck.replace(deck);
+        guard.paused = false;
+        guard.ended_flag = false;
+        ATOMIC_ENDED.store(false, Ordering::Release);
+        publish_atomic_state(0.0, duration, false, false);
+        (prev_deck, prev_xf)
+    };
+    // Drop old decks outside ENGINE_STATE lock (non-blocking Drop signals decoder threads to exit)
+    drop(old_deck);
+    drop(old_xf);
 
     Ok(NativeAudioState {
         current_time: 0.0,
@@ -1036,16 +1257,29 @@ pub fn native_audio_resume() -> Result<(), String> {
 
 #[tauri::command]
 pub fn native_audio_stop() -> Result<(), String> {
-    if let Some(state_arc) = ENGINE_STATE.get() {
+    let (old_deck, old_xf) = if let Some(state_arc) = ENGINE_STATE.get() {
         if let Ok(mut guard) = state_arc.lock() {
             guard.paused = true;
-            guard.active_deck = None;
-            guard.crossfade = None;
+            let d = guard.active_deck.take();
+            let xf = guard.crossfade.take();
             guard.ended_flag = false;
             guard.visualizer_ring.clear();
             ATOMIC_ENDED.store(false, Ordering::Release);
             publish_atomic_state(0.0, 0.0, true, false);
+            (d, xf)
+        } else {
+            (None, None)
         }
+    } else {
+        (None, None)
+    };
+    // Join decoder threads AFTER releasing ENGINE_STATE so OS file handles are deterministically
+    // closed before callers (e.g. metadata tag writers on Windows) open the file for writing.
+    if let Some(d) = old_deck {
+        d.shutdown_and_join();
+    }
+    if let Some(xf) = old_xf {
+        xf.outgoing_deck.shutdown_and_join();
     }
     Ok(())
 }
@@ -1148,52 +1382,71 @@ pub fn native_audio_get_state() -> NativeAudioState {
     }
 }
 
+static CACHED_FFT_256: OnceLock<Arc<dyn rustfft::Fft<f32>>> = OnceLock::new();
+static PREV_FFT_BINS: OnceLock<Mutex<[f32; 128]>> = OnceLock::new();
+
 #[tauri::command]
 pub fn native_audio_get_visualizer() -> NativeVisualizerFrame {
     let mut frequency_bins = vec![0u8; 128];
     let mut waveform_bins = vec![128u8; 256];
 
+    // Copy 256 mono samples out of ENGINE_STATE and drop the audio lock immediately
+    // so FFT computation never contends with the real-time CPAL audio callback.
+    let mut samples = [0.0_f32; 256];
+    let mut has_active_samples = false;
+
     if let Some(state_arc) = ENGINE_STATE.get() {
-        if let Ok(mut guard) = state_arc.lock() {
-            if guard.paused || guard.visualizer_ring.is_empty() {
-                // Smoothly decay bins when paused
-                for i in 0..128 {
-                    guard.prev_fft_bins[i] *= 0.8;
-                    frequency_bins[i] = guard.prev_fft_bins[i] as u8;
+        if let Ok(guard) = state_arc.lock() {
+            if !guard.paused && !guard.visualizer_ring.is_empty() {
+                for (i, &s) in guard.visualizer_ring.iter().take(256).enumerate() {
+                    samples[i] = s;
                 }
-                return NativeVisualizerFrame {
-                    frequency_bins,
-                    waveform_bins,
-                };
+                has_active_samples = true;
             }
+        }
+    }
 
-            let mut samples = [0.0_f32; 256];
-            for (i, &s) in guard.visualizer_ring.iter().take(256).enumerate() {
-                samples[i] = s;
-                let byte_val = ((s * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
-                waveform_bins[i] = byte_val;
-            }
+    let prev_bins_mutex = PREV_FFT_BINS.get_or_init(|| Mutex::new([0.0_f32; 128]));
 
-            // Apply Hann window and run 256-point FFT
-            let mut buffer = [Complex { re: 0.0_f32, im: 0.0_f32 }; 256];
-            for i in 0..256 {
-                let window = 0.5 * (1.0 - (2.0 * PI * i as f32 / 255.0).cos());
-                buffer[i].re = samples[i] * window;
-            }
-
-            let mut planner = FftPlanner::<f32>::new();
-            let fft = planner.plan_fft_forward(256);
-            fft.process(&mut buffer);
-
-            // Convert first 128 bins to dB scale matching WebAudio AnalyserNode [-100dB .. -30dB] -> [0..255]
+    if !has_active_samples {
+        if let Ok(mut prev_bins) = prev_bins_mutex.lock() {
             for i in 0..128 {
-                let mag = (buffer[i].re * buffer[i].re + buffer[i].im * buffer[i].im).sqrt() / 128.0;
-                let db = 20.0 * mag.max(1e-6).log10();
-                let normalized = ((db - (-100.0)) / ((-30.0) - (-100.0))).clamp(0.0, 1.0) * 255.0;
-                let smoothed = guard.prev_fft_bins[i] * 0.65 + normalized * 0.35;
-                guard.prev_fft_bins[i] = smoothed;
-                frequency_bins[i] = smoothed as u8;
+                prev_bins[i] *= 0.8;
+                frequency_bins[i] = prev_bins[i] as u8;
             }
+        }
+        return NativeVisualizerFrame {
+            frequency_bins,
+            waveform_bins,
+        };
+    }
+
+    for i in 0..256 {
+        waveform_bins[i] = ((samples[i] * 0.5 + 0.5) * 255.0).clamp(0.0, 255.0) as u8;
+    }
+
+    // Apply Hann window and run 256-point FFT using cached plan (zero allocation, outside audio lock)
+    let mut buffer = [Complex { re: 0.0_f32, im: 0.0_f32 }; 256];
+    for i in 0..256 {
+        let window = 0.5 * (1.0 - (2.0 * PI * i as f32 / 255.0).cos());
+        buffer[i].re = samples[i] * window;
+    }
+
+    let fft = CACHED_FFT_256.get_or_init(|| {
+        let mut planner = FftPlanner::<f32>::new();
+        planner.plan_fft_forward(256)
+    });
+    fft.process(&mut buffer);
+
+    // Convert first 128 bins to dB scale matching WebAudio AnalyserNode [-100dB .. -30dB] -> [0..255]
+    if let Ok(mut prev_bins) = prev_bins_mutex.lock() {
+        for i in 0..128 {
+            let mag = (buffer[i].re * buffer[i].re + buffer[i].im * buffer[i].im).sqrt() / 128.0;
+            let db = 20.0 * mag.max(1e-6).log10();
+            let normalized = ((db - (-100.0)) / ((-30.0) - (-100.0))).clamp(0.0, 1.0) * 255.0;
+            let smoothed = prev_bins[i] * 0.65 + normalized * 0.35;
+            prev_bins[i] = smoothed;
+            frequency_bins[i] = smoothed as u8;
         }
     }
 

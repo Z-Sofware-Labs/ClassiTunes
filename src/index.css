@@ -138,6 +138,13 @@ html.no-transparency *::after {
   -webkit-backdrop-filter: none !important;
 }
 
+@media (prefers-reduced-transparency: reduce) {
+  *, *::before, *::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
 /* Disable native HTML5/browser dragging on images, rows, and internal UI elements */
 img,
 a,
@@ -165,4 +172,5 @@ body.is-dragging-tracks-no-drop,
 body.is-dragging-tracks-no-drop * {
   cursor: not-allowed !important;
 }
+
 

@@ -46,7 +46,7 @@ interface SidebarProps {
   onSetEditingPlaylistId?: (id: string | null) => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+const SidebarComponent: React.FC<SidebarProps> = ({
   playlists,
   selectedPlaylistId,
   onSelectPlaylist,
@@ -1677,4 +1677,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     </aside>
   );
 };
+
+export const Sidebar = React.memo(SidebarComponent);
 

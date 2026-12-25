@@ -55,7 +55,7 @@ interface HeaderBarProps {
   onCancelImport?: () => void;
 }
 
-export const HeaderBar: React.FC<HeaderBarProps> = ({
+const HeaderBarComponent: React.FC<HeaderBarProps> = ({
   currentTrack,
   isPlaying,
   onTogglePlay,
@@ -936,3 +936,5 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     </header>
   );
 };
+
+export const HeaderBar = React.memo(HeaderBarComponent);

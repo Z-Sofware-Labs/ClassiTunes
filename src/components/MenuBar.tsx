@@ -98,7 +98,7 @@ type MenuItemDef =
 
 type MenuKey = 'file' | 'edit' | 'view' | 'controls' | 'window' | 'help';
 
-export const MenuBar: React.FC<MenuBarProps> = (props) => {
+const MenuBarComponent: React.FC<MenuBarProps> = (props) => {
   const { theme, embedded = false } = props;
   const isLight = theme === 'light';
   const mod = platformInfo.isMacOS ? '⌘' : 'Ctrl+';
@@ -583,3 +583,5 @@ export const MenuBar: React.FC<MenuBarProps> = (props) => {
     </div>
   );
 };
+
+export const MenuBar = React.memo(MenuBarComponent);

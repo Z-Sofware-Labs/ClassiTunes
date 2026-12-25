@@ -814,6 +814,7 @@ const AlbumDrawer: React.FC<{
               src={coverUrl}
               alt={album.name}
               draggable={false}
+              decoding="async"
               className="w-full h-full object-cover object-center"
               style={{
                 maskImage: 'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.85) 45%, black 100%)',
@@ -837,7 +838,7 @@ const AlbumDrawer: React.FC<{
   );
 };
 
-export const AlbumGridView: React.FC<AlbumGridViewProps> = ({
+const AlbumGridViewComponent: React.FC<AlbumGridViewProps> = ({
   albums,
   currentTrack,
   isPlaying,
@@ -1231,11 +1232,11 @@ export const AlbumGridView: React.FC<AlbumGridViewProps> = ({
 
     const updateDimensions = () => {
       const width = el.clientWidth;
-      let cols = 6;
-      if (width < 600) cols = 2;
-      else if (width < 800) cols = 3;
-      else if (width < 1050) cols = 4;
-      else if (width < 1300) cols = 5;
+      // Dynamically compute columns to fill the full available width (no 6-column / 1280px cap)
+      const GAP = 20; // gap-5
+      const TARGET_CARD_WIDTH = 185;
+      const innerWidth = Math.max(width - 48, 220); // p-6 (24px * 2)
+      const cols = Math.max(2, Math.floor((innerWidth + GAP) / (TARGET_CARD_WIDTH + GAP)));
       setColumnsCount(cols);
 
       if (firstRowRef.current) {
@@ -1246,9 +1247,8 @@ export const AlbumGridView: React.FC<AlbumGridViewProps> = ({
         }
       }
 
-      // Fallback formula matching max-w-7xl (1280px), p-6 (48px total), gap-5 (20px), card p-2.5 (20px) + 64px text block
-      const innerWidth = Math.min(Math.max(width - 48, 300), 1280);
-      const colWidth = (innerWidth - (cols - 1) * 20) / cols;
+      // Fallback formula matching p-6 (48px total), gap-5 (20px), card p-2.5 (20px) + 64px text block
+      const colWidth = (innerWidth - (cols - 1) * GAP) / cols;
       const cardHeight = Math.round(colWidth + 64);
       setMeasuredRowHeight(cardHeight);
     };
@@ -1587,7 +1587,7 @@ export const AlbumGridView: React.FC<AlbumGridViewProps> = ({
           document.body
         )}
 
-        <div className="max-w-7xl mx-auto flex flex-col gap-6">
+        <div className="w-full flex flex-col gap-6">
           {isAlbumGrouped ? (
             <>
               {groupedTopSpacerHeight > 0 && (
@@ -1849,3 +1849,5 @@ export const AlbumGridView: React.FC<AlbumGridViewProps> = ({
     </SharedIOContext.Provider>
   );
 };
+
+export const AlbumGridView = React.memo(AlbumGridViewComponent);

@@ -3,7 +3,7 @@ import { X, Info, Image as ImageIcon, FileText, Sparkles, RefreshCw, CheckCircle
 import { Track } from '../types';
 import { extractID3TagsFromTrack, ExtractedID3Tags } from '../services/metadataParser';
 import { platformInfo } from '../utils/platform';
-import { isTauri, readTauriMusicMetadata, resolveNativeCoverUrlSync } from '../utils/tauriWindow';
+import { isTauri, readTauriMusicMetadata, resolveNativeCoverUrlSync, dbGetTrackLyrics } from '../utils/tauriWindow';
 
 type EditableTrack = Track & { artworkDataUrl?: string; artworkRemoved?: boolean };
 
@@ -184,7 +184,17 @@ export const GetInfoModal: React.FC<GetInfoModalProps> = ({
     if (!edited.has('album') || ow) setAlbum(targetTrack.album || '');
     if (!edited.has('composer') || ow) setComposer(targetTrack.composer || '');
     if (!edited.has('publisher') || ow) setPublisher(targetTrack.publisher || '');
-    if (!edited.has('lyrics') || ow) setLyrics(targetTrack.lyrics || '');
+    if (!edited.has('lyrics') || ow) {
+      setLyrics(targetTrack.lyrics || '');
+      if (!targetTrack.lyrics && isTauri() && targetTrack.id) {
+        const expectedId = targetTrack.id;
+        void dbGetTrackLyrics(expectedId).then((storedLyrics) => {
+          if (storedLyrics && !manuallyEditedRef.current.has('lyrics')) {
+            setLyrics(prev => prev || storedLyrics);
+          }
+        });
+      }
+    }
     if (!edited.has('genre') || ow) setGenre(targetTrack.genre || '');
     if (!edited.has('mediaKind') || ow) setMediaKind(targetTrack.mediaKind || 'Music');
     if (!edited.has('bpm') || ow) setBpm(targetTrack.bpm !== undefined ? String(targetTrack.bpm) : '');

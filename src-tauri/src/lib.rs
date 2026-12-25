@@ -3423,6 +3423,7 @@ pub fn run() {
             relocate_organized_music_file,
             install_linux_package_elevated,
             db::db_get_all_tracks,
+            db::db_get_track_lyrics,
             db::db_save_tracks_batch,
             db::db_upsert_tracks_batch,
             db::db_update_track_playback,

@@ -430,9 +430,25 @@ impl LibraryDb {
             return Ok(());
         }
 
+        // Preserve previously stored lyrics for tracks whose frontend payload omitted lyrics
+        // (since startup IPC omits lyrics to keep WebView2 heap low).
+        let mut preserved_lyrics: HashMap<String, String> = HashMap::new();
+        for (id, rec) in &self.tracks_by_id {
+            if let Some(ref lyr) = rec.lyrics {
+                if !lyr.is_empty() {
+                    preserved_lyrics.insert(id.clone(), lyr.clone());
+                }
+            }
+        }
+
         self.tracks_by_id.clear();
         self.ordered_ids.clear();
-        for track in tracks {
+        for mut track in tracks {
+            if track.lyrics.is_none() {
+                if let Some(lyr) = preserved_lyrics.remove(&track.id) {
+                    track.lyrics = Some(lyr);
+                }
+            }
             if !self.tracks_by_id.contains_key(&track.id) {
                 self.ordered_ids.push(track.id.clone());
             }
@@ -441,9 +457,18 @@ impl LibraryDb {
         self.compact_journal()
     }
 
-    pub fn upsert_tracks_batch(&mut self, tracks: Vec<TrackRecord>) -> Result<(), String> {
+    pub fn upsert_tracks_batch(&mut self, mut tracks: Vec<TrackRecord>) -> Result<(), String> {
         if tracks.is_empty() {
             return Ok(());
+        }
+        // Preserve stored lyrics when an upsert payload omits them (`None`),
+        // while allowing explicit `Some("")` from Get Info to clear lyrics.
+        for track in &mut tracks {
+            if track.lyrics.is_none() {
+                if let Some(existing) = self.tracks_by_id.get(&track.id) {
+                    track.lyrics = existing.lyrics.clone();
+                }
+            }
         }
         // Small upserts (e.g. saving Get Info edits for 1-20 tracks) append to the journal
         // instead of rewriting the entire library binary snapshot on disk.
@@ -629,9 +654,24 @@ pub fn cache_artwork_bytes(bytes: &[u8], mime: &str) -> Option<String> {
 
 #[tauri::command]
 pub async fn db_get_all_tracks() -> Result<Vec<TrackRecord>, String> {
-    tauri::async_runtime::spawn_blocking(|| with_db(|db| Ok(db.get_all_tracks())))
-        .await
-        .map_err(|e| format!("DB task failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(|| {
+        with_db(|db| {
+            // Omit `lyrics` from the bulk startup payload to reduce IPC transfer & WebView2 JS heap
+            // on large libraries; Get Info fetches lyrics on demand via `db_get_track_lyrics`.
+            let mut list = db.get_all_tracks();
+            for rec in &mut list {
+                rec.lyrics = None;
+            }
+            Ok(list)
+        })
+    })
+    .await
+    .map_err(|e| format!("DB task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn db_get_track_lyrics(track_id: String) -> Result<Option<String>, String> {
+    with_db(|db| Ok(db.tracks_by_id.get(&track_id).and_then(|t| t.lyrics.clone())))
 }
 
 #[tauri::command]

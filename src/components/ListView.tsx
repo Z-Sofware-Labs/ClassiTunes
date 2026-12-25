@@ -1231,8 +1231,8 @@ const ListViewComponent: React.FC<ListViewProps> = ({
   // when neither the base Track nor its playbackMeta entry changed.
   const mergedRowCacheRef = useRef<WeakMap<Track, { meta: Partial<Track>; merged: Track }>>(new WeakMap());
 
-  // Only re-sort on playbackMeta changes when actually sorting by playCount or lastPlayed.
-  const playbackSortMeta = (sortField === 'playCount' || sortField === 'lastPlayed') ? playbackMeta : null;
+  // Only re-sort on playbackMeta changes when actually sorting by playCount, lastPlayed, or rating.
+  const playbackSortMeta = (sortField === 'playCount' || sortField === 'lastPlayed' || sortField === 'rating') ? playbackMeta : null;
 
   // Define sortedTracks BEFORE any callbacks/effects that reference it to avoid TDZ ReferenceError
   const sortedTracks = useMemo(() => {

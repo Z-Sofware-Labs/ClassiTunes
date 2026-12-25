@@ -56,6 +56,8 @@ export default function App() {
   // Playback-volatile metadata (playCount, lastPlayed, coverUrl, audioUrl).
   // Stored separately so mutations during playback do NOT invalidate filteredTracks / albums.
   const [playbackMeta, setPlaybackMeta] = useState<Map<string, Partial<Track>>>(() => new Map());
+  const playbackMetaRef = useRef(playbackMeta);
+  playbackMetaRef.current = playbackMeta;
   // Tracks which IDs in playbackMeta actually changed since last flush so playing 1 song
   // only writes 1 row to SQLite instead of re-writing every previously-played track.
   const dirtyPlaybackMetaIdsRef = useRef<Set<string>>(new Set());
@@ -470,8 +472,11 @@ export default function App() {
     };
     window.addEventListener('focus', handleFocus);
 
-    // Background device polling every 12 seconds (window focus still refreshes immediately).
-    const interval = setInterval(refreshDevices, 12000);
+    // Background device polling every 12 seconds when visible (window focus still refreshes immediately).
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void refreshDevices();
+    }, 12000);
     return () => {
       window.removeEventListener('focus', handleFocus);
       clearInterval(interval);
@@ -1635,9 +1640,16 @@ export default function App() {
   const [editingTracks, setEditingTracks] = useState<Track[] | null>(null);
   const [getInfoNavTracks, setGetInfoNavTracks] = useState<Track[] | undefined>(undefined);
   const handleOpenGetInfo = useCallback((trackOrTracks: Track | Track[], navigationContextTracks?: Track[]) => {
-    const list = Array.isArray(trackOrTracks) ? trackOrTracks : [trackOrTracks];
-    if (list.length > 0) {
-      setEditingTracks(list);
+    const rawList = Array.isArray(trackOrTracks) ? trackOrTracks : [trackOrTracks];
+    if (rawList.length > 0) {
+      const metaMap = playbackMetaRef.current;
+      const mergedList = metaMap.size > 0
+        ? rawList.map(t => {
+            const m = metaMap.get(t.id);
+            return m ? { ...t, ...m } : t;
+          })
+        : rawList;
+      setEditingTracks(mergedList);
       setGetInfoNavTracks(navigationContextTracks);
     }
   }, []);
@@ -2102,13 +2114,6 @@ export default function App() {
     return list;
   }, [tracks, playlists, selectedPlaylistId, deferredSearchQuery, partyShuffleSeed, searchIndexMap, duplicateViewMode]);
 
-  // Merge playbackMeta into filteredTracks for the actual rendered views.
-  // This is cheap: only touches the filtered subset, not the whole library.
-  const displayTracks = useMemo(() => {
-    if (playbackMeta.size === 0) return filteredTracks;
-    return filteredTracks.map(getDisplayTrack);
-  }, [filteredTracks, getDisplayTrack]);
-
 // Fast 64-bit deterministic string hash used for unique, collision-resistant album keys
 function hashString(str: string): string {
   let h1 = 0xdeadbeef;
@@ -2201,9 +2206,8 @@ function hashString(str: string): string {
     return sortAlbumsList(Array.from(albumMap.values()), albumSortField);
   }, [filteredTracks, albumSortField, viewMode]);
 
-  // Determine active playback pool based on view mode and active queue
-  // Use displayTracks (filteredTracks + playbackMeta) so next/prev operates on the same
-  // track objects the user sees (with up-to-date playCount, coverUrl, etc.)
+  // Determine active playback pool based on view mode and active queue.
+  // Uses filteredTracks directly so playbackMeta updates on play/rate never rebuild the pool array.
   const activePlaybackPool = useMemo(() => {
     if (viewMode === 'grid' && albumPlayQueue && albumPlayQueue.length > 0) {
       return albumPlayQueue;
@@ -2211,8 +2215,8 @@ function hashString(str: string): string {
     if (activeQueue && activeQueue.length > 0 && currentTrack && activeQueue.some(t => t.id === currentTrack.id)) {
       return activeQueue;
     }
-    return displayTracks.length > 0 ? displayTracks : mergedTracks;
-  }, [viewMode, albumPlayQueue, activeQueue, currentTrack, displayTracks, mergedTracks]);
+    return filteredTracks.length > 0 ? filteredTracks : mergedTracks;
+  }, [viewMode, albumPlayQueue, activeQueue, currentTrack, filteredTracks, mergedTracks]);
 
   // Next/Prev logic
   const handleNextTrack = useCallback(() => {
@@ -2275,11 +2279,17 @@ function hashString(str: string): string {
   }, [activePlaybackPool, currentTrack, isShuffle, repeatMode]);
 
   const startCrossfade = useCallback(async (target: Track) => {
-    setCurrentTrack(target);
-    setTracks(prev => prev.map(t => t.id === target.id
-      ? { ...t, playCount: (t.playCount || 0) + 1, lastPlayed: new Date() }
-      : t
-    ));
+    const existingMeta = playbackMetaRef.current.get(target.id);
+    const nextPlayCount = ((existingMeta?.playCount ?? target.playCount) || 0) + 1;
+    const nextLastPlayed = new Date();
+    setCurrentTrack({ ...target, ...existingMeta, playCount: nextPlayCount, lastPlayed: nextLastPlayed });
+    dirtyPlaybackMetaIdsRef.current.add(target.id);
+    setPlaybackMeta(prev => {
+      const next = new Map(prev);
+      const existing = next.get(target.id) || {};
+      next.set(target.id, { ...existing, playCount: nextPlayCount, lastPlayed: nextLastPlayed });
+      return next;
+    });
     await audioEngine.crossfadeTo(target.audioUrl, appSettings.crossfadeSeconds, target.replayGainDb, target.filePath);
     window.setTimeout(() => { crossfadeTriggeredRef.current = false; }, Math.max(500, appSettings.crossfadeSeconds * 1000 + 250));
   }, [appSettings.crossfadeSeconds]);
@@ -2654,19 +2664,39 @@ function hashString(str: string): string {
     return () => window.removeEventListener('classitunes:stop-playback', handleStopEvent);
   }, [handleStopPlayback]);
 
-  // Track Counts for Sidebar
+  // Track Counts for Sidebar (memoizes smart-playlist evaluations once per pass so folders never re-evaluate them)
   const trackCounts = useMemo(() => {
     const counts: Record<string, number> = {};
+    const smartCache = new Map<string, Track[]>();
+    const childrenByParent = new Map<string, Playlist[]>();
+    for (const pl of playlists) {
+      if (pl.parentId) {
+        const arr = childrenByParent.get(pl.parentId);
+        if (arr) arr.push(pl);
+        else childrenByParent.set(pl.parentId, [pl]);
+      }
+    }
+    const getSmartMatches = (pl: Playlist): Track[] => {
+      let cached = smartCache.get(pl.id);
+      if (!cached) {
+        cached = evaluateSmartPlaylist(pl, tracks);
+        smartCache.set(pl.id, cached);
+      }
+      return cached;
+    };
+    let topRatedCount: number | null = null;
+
     playlists.forEach(p => {
       if (p.isFolder) {
         const trackIdSet = new Set<string>();
         const collectFolderTrackIds = (fId: string) => {
-          const children = playlists.filter(c => c.parentId === fId);
+          const children = childrenByParent.get(fId);
+          if (!children) return;
           for (const ch of children) {
             if (ch.isFolder) {
               collectFolderTrackIds(ch.id);
             } else if (ch.isSmart) {
-              evaluateSmartPlaylist(ch, tracks).forEach(t => trackIdSet.add(t.id));
+              getSmartMatches(ch).forEach(t => trackIdSet.add(t.id));
             } else {
               ch.trackIds.forEach(id => trackIdSet.add(id));
             }
@@ -2675,15 +2705,17 @@ function hashString(str: string): string {
         collectFolderTrackIds(p.id);
         counts[p.id] = trackIdSet.size;
       } else if (p.isSmart) {
-        counts[p.id] = evaluateSmartPlaylist(p, tracks).length;
-      } else if (p.systemType === 'all') {
-        counts[p.id] = tracks.length;
-      } else if (p.systemType === 'recently_added') {
+        counts[p.id] = getSmartMatches(p).length;
+      } else if (p.systemType === 'all' || p.systemType === 'recently_added' || p.systemType === 'party_shuffle') {
         counts[p.id] = tracks.length;
       } else if (p.systemType === 'top_rated') {
-        counts[p.id] = tracks.filter(t => t.rating >= 4).length;
-      } else if (p.systemType === 'party_shuffle') {
-        counts[p.id] = tracks.length;
+        if (topRatedCount === null) {
+          topRatedCount = 0;
+          for (let i = 0; i < tracks.length; i++) {
+            if (tracks[i].rating >= 4) topRatedCount++;
+          }
+        }
+        counts[p.id] = topRatedCount;
       } else {
         counts[p.id] = p.trackIds.length;
       }
@@ -2691,11 +2723,17 @@ function hashString(str: string): string {
     return counts;
   }, [tracks, playlists]);
 
-  // Track Rating Update
-  const handleUpdateRating = (trackId: string, rating: number) => {
-    setTracks(prev => prev.map(t => t.id === trackId ? { ...t, rating } : t));
+  // Track Rating Update — route through playbackMeta for O(1) instant UI update without re-indexing tracks
+  const handleUpdateRating = useCallback((trackId: string, rating: number) => {
+    setPlaybackMeta(prev => {
+      const next = new Map(prev);
+      const existing = next.get(trackId) || {};
+      next.set(trackId, { ...existing, rating });
+      return next;
+    });
+    setCurrentTrack(prev => (prev && prev.id === trackId ? { ...prev, rating } : prev));
     void dbUpdateTrackRating(trackId, rating);
-  };
+  }, []);
 
   // Track Metadata Edit (Single or Batch Multi-Track / Album)
   const handleSaveTracks = async (updatedTracks: Array<Track & { artworkDataUrl?: string; artworkRemoved?: boolean }>) => {
@@ -4472,8 +4510,15 @@ function hashString(str: string): string {
     if (selectedDevice) return;
     const currentPl = playlists.find(p => p.id === selectedPlaylistId);
     const plName = currentPl?.name || (selectedPlaylistId === 'music' ? 'Music' : 'Playlist');
-    await exportPlaylistToDesktopCsv(plName, displayTracks, visibleColumns);
-  }, [selectedDevice, playlists, selectedPlaylistId, displayTracks, visibleColumns]);
+    const metaMap = playbackMetaRef.current;
+    const exportTracks = metaMap.size > 0
+      ? filteredTracks.map(t => {
+          const m = metaMap.get(t.id);
+          return m ? { ...t, ...m } : t;
+        })
+      : filteredTracks;
+    await exportPlaylistToDesktopCsv(plName, exportTracks, visibleColumns);
+  }, [selectedDevice, playlists, selectedPlaylistId, filteredTracks, visibleColumns]);
 
   // Mini Player state (self-contained for easy rollback)
   const [isMiniPlayer, setIsMiniPlayer] = useState(false);
@@ -5023,7 +5068,7 @@ function hashString(str: string): string {
         checkedTrackIds={checkedTrackIds}
         isCheckboxVisible={visibleColumns.includes('checkbox')}
         onCreatePlaylistWithTracks={handleCreatePlaylistWithTracks}
-        tracks={displayTracks}
+        tracks={filteredTracks}
         theme={theme}
         isDeviceContext={!!selectedDevice}
         isSmartPlaylist={!selectedDevice && Boolean(playlists.find(p => p.id === selectedPlaylistId)?.isSmart)}
@@ -5156,7 +5201,7 @@ function hashString(str: string): string {
           <GetInfoModal
             track={editingTracks?.[0] || null}
             tracks={editingTracks}
-            navigationTracks={getInfoNavTracks || displayTracks}
+            navigationTracks={getInfoNavTracks || filteredTracks}
             isOpen={!!editingTracks && editingTracks.length > 0}
             onClose={() => {
               setEditingTracks(null);

@@ -18,8 +18,8 @@ const DB_VERSION = 3;
 const STORE_NAME = 'media_files';
 const METADATA_STORE = 'track_metadata';
 const PLAYBACK_METADATA_STORE = 'playback_metadata';
-const ARTWORK_CACHE_LIMIT = 120;
-const ARTWORK_BLOB_LIMIT = 24;
+const ARTWORK_CACHE_LIMIT = 80;
+const ARTWORK_BLOB_LIMIT = 16;
 
 // Lightweight bounded string intern pool for repetitive metadata strings across large libraries
 const MAX_STRING_POOL = 8000;
