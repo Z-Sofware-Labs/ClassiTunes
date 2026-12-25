@@ -152,3 +152,118 @@ ClassiTunes includes a dedicated **Device Manager** modeled after classic deskto
 ```bash
 sudo dpkg -i ClassiTunes_*_amd64.deb
 sudo apt-get install -f
+```
+
+#### Fedora / RHEL (`.rpm`)
+```bash
+sudo dnf install ./ClassiTunes-*.rpm
+```
+
+#### AppImage
+```bash
+chmod +x ClassiTunes-*.AppImage
+./ClassiTunes-*.AppImage
+```
+
+> [!TIP]
+> **Optional Linux GStreamer Plugins:** Native playback uses Rust's `Symphonia` + `CPAL`, while WebKitGTK media fallbacks benefit from GStreamer plugins:
+> - **Ubuntu / Debian:** `sudo apt install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav`
+> - **Fedora:** `sudo dnf install -y gstreamer1-plugins-good gstreamer1-plugins-bad-free`
+> - **Arch Linux:** `sudo pacman -S --needed gst-plugins-good gst-plugins-bad gst-libav`
+
+---
+
+## Development & Building
+
+### Prerequisites
+- [Node.js](https://nodejs.org/) (v20 or higher recommended)
+- [Rust & Cargo](https://rustup.rs/) (latest stable)
+- **Platform Build Tools:**
+  - **Windows:** Visual Studio 2022 C++ Build Tools
+  - **macOS:** Xcode Command Line Tools (`xcode-select --install`)
+  - **Linux (Debian/Ubuntu package names):** `build-essential`, `libwebkit2gtk-4.1-dev`, `libssl-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libasound2-dev`
+
+### 1. Clone & Install
+```bash
+git clone https://github.com/Z-Software-Labs/ClassiTunes.git
+cd ClassiTunes
+npm install
+```
+
+### 2. Development Commands
+
+| Command | Description |
+| :--- | :--- |
+| `npm run dev` | Runs the Vite frontend dev server (`http://localhost:3000`) |
+| `npm run tauri:dev` | Launches the complete Tauri desktop app with live reload |
+| `npm run build` | Compiles the production frontend bundle via Vite |
+| `npm run lint` | Runs full TypeScript static type checking (`tsc --noEmit`) |
+| `cargo test --manifest-path src-tauri/Cargo.toml --lib` | Runs the native Rust unit and integration test suite |
+
+### 3. Production Packaging
+```bash
+# Builds platform installers (NSIS/MSI, DMG, DEB/RPM/AppImage)
+npm run tauri:build
+```
+Compiled installers and release artifacts are generated under `src-tauri/target/release/bundle/`.
+
+---
+
+## Technical Architecture
+
+```
+ClassiTunes/
+├── src/                          # Frontend Application (React 19 + TypeScript + Vite + Tailwind CSS v4)
+│   ├── components/               # UI components (MenuBar, HeaderBar, MiniPlayer, Sidebar, ListView,
+│   │                             # AlbumGridView, DeviceManagerView, GetInfoModal, EqualizerModal,
+│   │                             # VisualizerModal, OptionsModal, SmartPlaylistModal, StatusBar)
+│   ├── services/                 # Audio engine bridge, mediaStorage, metadataParser, updaterService
+│   ├── utils/                    # smartPlaylist, textUtils (diacritic/apostrophe/token search),
+│   │                             # m3uExport, csvExport, tauriWindow, platform, artworkGenerator
+│   └── types.ts                  # Core TypeScript definitions (Track, Playlist, AppSettings)
+└── src-tauri/                    # Native Backend (Rust + Tauri v2)
+    ├── src/
+    │   ├── lib.rs                # Tauri entry point, native menus, Wayland/Global Menu detection, IPC commands
+    │   ├── db.rs                 # Crash-safe binary snapshot (bincode) & append-only mutation journal + thumbnails
+    │   ├── audio_engine.rs       # Symphonia + CPAL playback, 10-band EQ DSP, FFT, crossfade, device auto-switch
+    │   ├── mp3_device.rs         # USB mass storage, Windows MTP (WPD COM), Linux MTP (GVFS/KIO/jmtpfs), diff sync
+    │   ├── itunes_db.rs          # iPod iTunesDB binary parser & serializer with Hash58/Hash72
+    │   ├── transcoder.rs         # Multi-threaded audio transcoding, resampling & mono downmix
+    │   └── windows_taskbar.rs    # Windows Taskbar thumbnail media controls
+    └── Cargo.toml                # Rust dependencies and release LTO optimizations
+```
+
+- **Crash-Resistant Persistence:** Incremental track updates, ratings, and play counts append atomically via `JournalMutation::Upsert` to `library_journal.bin`. Periodic compaction rewrites `library_db.bin` via atomic temporary file swaps, guarding against corruption during power loss.
+- **Low-Memory & High-Throughput Engine:** Artwork thumbnails are downscaled to 360×360 JPEGs on disk, Rayon worker pools are capped proportionally to CPU cores, ListView sorting uses a Schwartzian ASCII-fast key pass, and large libraries stay responsive with virtualized scrolling.
+- **Safe Device Concurrency:** Device syncs use `SyncActiveGuard` and OS sleep inhibitors (`SetThreadExecutionState` on Windows, `caffeinate`/IOPMAssertion on macOS) to prevent interrupted transfers.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> / <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> | Toggle Floating Mini Player |
+| <kbd>Ctrl</kbd> + <kbd>I</kbd> / <kbd>Cmd</kbd> + <kbd>I</kbd> | Open **Get Info** for selected track(s) |
+| <kbd>Ctrl</kbd> + <kbd>A</kbd> / <kbd>Cmd</kbd> + <kbd>A</kbd> | Select all tracks in the active view |
+| <kbd>Delete</kbd> / <kbd>Backspace</kbd> | Remove / Delete selected track(s) |
+| <kbd>Ctrl</kbd> + <kbd>N</kbd> / <kbd>Cmd</kbd> + <kbd>N</kbd> | Create new playlist |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> / <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> | Create new playlist folder |
+| <kbd>←</kbd> / <kbd>→</kbd> (on seek / volume slider) | Seek ±5 seconds / adjust volume ±5% |
+| <kbd>Esc</kbd> | Close active modal, dropdown menu, or popover |
+
+---
+
+## Privacy & Security
+
+- **Offline & Local by Default:** Your music library, metadata, play history, ratings, and artwork stay on your local disk. The only outbound network request is checking GitHub Releases when you use the built-in updater.
+- **Zero Third-Party Telemetry:** No tracking, analytics beacons, or advertising identifiers.
+- **Auditable & Open:** Built transparently with open-source dependencies under the MIT License.
+
+---
+
+## License
+
+Distributed under the **MIT License**. See [LICENSE.md](LICENSE.md) for full details.
+
+Copyright © 2026 **Z Software Labs**. All rights reserved.
