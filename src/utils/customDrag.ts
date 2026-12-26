@@ -4,6 +4,7 @@
 
 export const CUSTOM_DROP_PLAYLIST_EVENT = 'classiplayer-drop-tracks-playlist';
 export const CUSTOM_DROP_DEVICE_EVENT = 'classiplayer-drop-tracks-device';
+export const AUTO_EXPAND_FOLDER_EVENT = 'classiplayer-auto-expand-folder';
 
 const CURSOR_CLASSES = [
   'is-dragging-tracks',
@@ -113,6 +114,16 @@ export function beginTrackDragIntent(options: TrackDragIntentOptions): void {
   let finished = false;
   let ghost: HTMLDivElement | null = null;
   let currentTargetEl: HTMLElement | null = null;
+  let hoveredCollapsedFolderId: string | null = null;
+  let folderExpandTimer: number | null = null;
+
+  const clearFolderExpandTimer = () => {
+    if (folderExpandTimer !== null) {
+      window.clearTimeout(folderExpandTimer);
+      folderExpandTimer = null;
+    }
+    hoveredCollapsedFolderId = null;
+  };
 
   const clearTargetHighlight = () => {
     if (currentTargetEl) {
@@ -138,6 +149,7 @@ export function beginTrackDragIntent(options: TrackDragIntentOptions): void {
     }
     ghost = null;
 
+    clearFolderExpandTimer();
     clearTargetHighlight();
     resetDragCursor();
 
@@ -209,6 +221,29 @@ export function beginTrackDragIntent(options: TrackDragIntentOptions): void {
       currentTargetEl = validTarget;
       if (currentTargetEl) {
         currentTargetEl.classList.add(...TARGET_HIGHLIGHT_CLASSES);
+      }
+    }
+
+    // Auto-expand collapsed playlist folders after hovering for 550ms
+    const isCollapsedFolder =
+      playlistEl &&
+      !isSmartPlaylist &&
+      playlistEl.getAttribute('data-is-folder') === 'true' &&
+      playlistEl.getAttribute('data-folder-collapsed') === 'true';
+    const collapsedId = isCollapsedFolder ? playlistEl.getAttribute('data-playlist-id') : null;
+    if (collapsedId !== hoveredCollapsedFolderId) {
+      clearFolderExpandTimer();
+      if (collapsedId) {
+        hoveredCollapsedFolderId = collapsedId;
+        folderExpandTimer = window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent(AUTO_EXPAND_FOLDER_EVENT, {
+              detail: { folderId: collapsedId },
+            })
+          );
+          folderExpandTimer = null;
+          hoveredCollapsedFolderId = null;
+        }, 550);
       }
     }
 

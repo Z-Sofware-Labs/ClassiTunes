@@ -44,6 +44,8 @@ interface SidebarProps {
   onCreateSmartPlaylistInFolder?: (parentId: string) => void;
   editingPlaylistId?: string | null;
   onSetEditingPlaylistId?: (id: string | null) => void;
+  externalDragTargetId?: string | null;
+  externalDragBlockedPlaylistId?: string | null;
 }
 
 const SidebarComponent: React.FC<SidebarProps> = ({
@@ -80,6 +82,8 @@ const SidebarComponent: React.FC<SidebarProps> = ({
   onCreateSmartPlaylistInFolder,
   editingPlaylistId: externalEditingPlaylistId,
   onSetEditingPlaylistId,
+  externalDragTargetId,
+  externalDragBlockedPlaylistId,
 }) => {
   const [isArtworkOpen, setIsArtworkOpen] = useState(() => {
     try {
@@ -501,7 +505,9 @@ const SidebarComponent: React.FC<SidebarProps> = ({
           <div className="space-y-0.5">
             {libraryItems.map((item) => {
               const isSelected = selectedPlaylistId === item.id;
-              const isTargeting = dragOverPlaylistId === item.id && dropPosition === 'into';
+              const isTargeting =
+                externalDragTargetId === item.id ||
+                (dragOverPlaylistId === item.id && dropPosition === 'into');
               return (
                 <button
                   key={item.id}
@@ -540,7 +546,9 @@ const SidebarComponent: React.FC<SidebarProps> = ({
             <div className="space-y-0.5">
               {devices.map((dev) => {
                 const isSelected = selectedDeviceId === dev.id;
-                const isTargeting = dragOverPlaylistId === `device-${dev.id}` && dropPosition === 'into';
+                const isTargeting =
+                  externalDragTargetId === `device-${dev.id}` ||
+                  (dragOverPlaylistId === `device-${dev.id}` && dropPosition === 'into');
                 return (
                   <div
                     key={dev.id}
@@ -603,7 +611,10 @@ const SidebarComponent: React.FC<SidebarProps> = ({
             {(() => {
               const renderPlaylistItem = (pl: Playlist, depth: number = 0): React.ReactNode => {
                 const isSelected = selectedPlaylistId === pl.id;
-                const isTargeting = dragOverPlaylistId === pl.id && dropPosition === 'into';
+                const isTargeting =
+                  externalDragTargetId === pl.id ||
+                  (dragOverPlaylistId === pl.id && dropPosition === 'into');
+                const isExternalBlocked = externalDragBlockedPlaylistId === pl.id;
                 const isDraggingThis = draggingPlaylistId === pl.id;
                 const isSmart = pl.isSmart;
                 const isFolder = pl.isFolder;
@@ -618,6 +629,7 @@ const SidebarComponent: React.FC<SidebarProps> = ({
                       data-playlist-id={pl.id}
                       data-smart-playlist={isSmart ? 'true' : 'false'}
                       data-is-folder={isFolder ? 'true' : 'false'}
+                      data-folder-collapsed={isFolder && isCollapsed ? 'true' : 'false'}
                       draggable={false}
                       onDragStart={(e) => e.preventDefault()}
                       onMouseDown={(e) => handlePlaylistMouseDown(e, pl)}
@@ -626,6 +638,8 @@ const SidebarComponent: React.FC<SidebarProps> = ({
                       className={`group relative flex items-center justify-between pr-3 py-1.5 rounded-md text-[13px] cursor-pointer transition-all ${
                         isDraggingThis
                           ? 'opacity-40 border border-dashed border-gray-400'
+                          : isExternalBlocked
+                          ? 'opacity-50 ring-1 ring-red-400/60 cursor-not-allowed'
                           : isTargeting
                           ? 'bg-blue-600 text-white ring-2 ring-blue-400 scale-[1.02]'
                           : isSelected

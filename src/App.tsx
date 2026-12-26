@@ -15,7 +15,7 @@ import { evaluateSmartPlaylist } from './utils/smartPlaylist';
 import { normalizeSearchText } from './utils/textUtils';
 import { exportPlaylistToDesktopCsv } from './utils/csvExport';
 import { exportPlaylistToM3u, pickAndReadM3uFile, parseM3uEntries, M3uEntry } from './utils/m3uExport';
-import { isInternalDragActive, resetDragCursor, CUSTOM_DROP_PLAYLIST_EVENT, CUSTOM_DROP_DEVICE_EVENT } from './utils/customDrag';
+import { isInternalDragActive, resetDragCursor, CUSTOM_DROP_PLAYLIST_EVENT, CUSTOM_DROP_DEVICE_EVENT, AUTO_EXPAND_FOLDER_EVENT } from './utils/customDrag';
 import { ContextMenu, ContextMenuState } from './components/ContextMenu';
 import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, listConnectedDevices, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, convertWmaToM4a, installFfmpeg, SyncProgressEvent, enterMiniPlayerWindow, exitMiniPlayerWindow, setMiniPlayerAlwaysOnTop, pickTauriFiles, pickTauriDirectory, openFileLocation, openLogDirectory, tauriMinimize, tauriMaximize, tauriClose } from './utils/tauriWindow';
 import { platformInfo } from './utils/platform';
@@ -946,11 +946,20 @@ export default function App() {
     const handleWindowBlur = () => {
       resetDragCursor();
     };
+    const handleAutoExpandFolder = (e: Event) => {
+      const folderId = (e as CustomEvent<{ folderId?: string }>).detail?.folderId;
+      if (!folderId) return;
+      setPlaylists(prev =>
+        prev.map(p => (p.id === folderId && p.isFolder && p.collapsed ? { ...p, collapsed: false } : p))
+      );
+    };
     window.addEventListener('dragstart', preventNativeDragStart, true);
     window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener(AUTO_EXPAND_FOLDER_EVENT, handleAutoExpandFolder);
     return () => {
       window.removeEventListener('dragstart', preventNativeDragStart, true);
       window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener(AUTO_EXPAND_FOLDER_EVENT, handleAutoExpandFolder);
     };
   }, []);
 
@@ -959,6 +968,78 @@ export default function App() {
 
     let unlisten: (() => void) | null = null;
     let isMounted = true;
+    let folderExpandTimer: number | null = null;
+    let hoveredCollapsedFolderId: string | null = null;
+
+    const clearFolderTimer = () => {
+      if (folderExpandTimer !== null) {
+        window.clearTimeout(folderExpandTimer);
+        folderExpandTimer = null;
+      }
+      hoveredCollapsedFolderId = null;
+    };
+
+    const hitTestSidebarTarget = (pos?: { x: number; y: number }) => {
+      if (!pos || typeof document === 'undefined') return null;
+      const dpr = window.devicePixelRatio || 1;
+      const findClosestAt = (x: number, y: number, selector: string) => {
+        const el = document.elementFromPoint(x, y);
+        return el?.closest(selector) as HTMLElement | null;
+      };
+      const devEl =
+        findClosestAt(pos.x / dpr, pos.y / dpr, '[id^="sidebar-dev-"]') ||
+        (dpr !== 1 ? findClosestAt(pos.x, pos.y, '[id^="sidebar-dev-"]') : null);
+      if (devEl) {
+        const devId = devEl.id.slice('sidebar-dev-'.length);
+        const dev = connectedDevicesRef.current.find(d => d.id === devId);
+        if (dev) return { kind: 'device' as const, id: dev.id, name: dev.name };
+      }
+      const plEl =
+        findClosestAt(pos.x / dpr, pos.y / dpr, '[id^="sidebar-playlist-"]') ||
+        (dpr !== 1 ? findClosestAt(pos.x, pos.y, '[id^="sidebar-playlist-"]') : null);
+      if (plEl) {
+        const plId = plEl.id.slice('sidebar-playlist-'.length);
+        const targetPl = playlistsRef.current.find(p => p.id === plId);
+        if (targetPl) {
+          if (targetPl.isSmart) {
+            return { kind: 'smart-blocked' as const, id: targetPl.id, name: targetPl.name };
+          }
+          return { kind: 'playlist' as const, id: targetPl.id, name: targetPl.name, isCollapsedFolder: Boolean(targetPl.isFolder && targetPl.collapsed) };
+        }
+      }
+      const libEl =
+        findClosestAt(pos.x / dpr, pos.y / dpr, '[id^="sidebar-lib-"]') ||
+        (dpr !== 1 ? findClosestAt(pos.x, pos.y, '[id^="sidebar-lib-"]') : null);
+      if (libEl) {
+        const libId = libEl.id.slice('sidebar-lib-'.length);
+        const libPl = playlistsRef.current.find(p => p.id === libId);
+        return { kind: 'library' as const, id: libId, name: libPl?.name || 'Library' };
+      }
+      return null;
+    };
+
+    const updateHoverTarget = (pos?: { x: number; y: number }) => {
+      const hit = hitTestSidebarTarget(pos);
+      const nextTarget = hit ? { kind: hit.kind, id: hit.id, name: hit.name } : null;
+      const cur = externalDragTargetRef.current;
+      if (cur?.kind !== nextTarget?.kind || cur?.id !== nextTarget?.id) {
+        setExternalDragTarget(nextTarget);
+      }
+      const collapsedId = hit && hit.kind === 'playlist' && hit.isCollapsedFolder ? hit.id : null;
+      if (collapsedId !== hoveredCollapsedFolderId) {
+        clearFolderTimer();
+        if (collapsedId) {
+          hoveredCollapsedFolderId = collapsedId;
+          folderExpandTimer = window.setTimeout(() => {
+            setPlaylists(prev =>
+              prev.map(p => (p.id === collapsedId && p.isFolder && p.collapsed ? { ...p, collapsed: false } : p))
+            );
+            folderExpandTimer = null;
+            hoveredCollapsedFolderId = null;
+          }, 550);
+        }
+      }
+    };
 
     async function setupTauriDragDrop() {
       try {
@@ -973,13 +1054,19 @@ export default function App() {
           if (event.payload.type === 'enter') {
             if (event.payload.paths && event.payload.paths.length > 0) {
               setIsDraggingOverApp(true);
+              updateHoverTarget((event.payload as any).position);
             }
           } else if (event.payload.type === 'over') {
-            // Keep overlay visible only if enter already confirmed external OS files
+            // Update hovered sidebar playlist/device in real time while dragging OS files
+            updateHoverTarget((event.payload as any).position);
           } else if (event.payload.type === 'leave') {
+            clearFolderTimer();
             setIsDraggingOverApp(false);
+            setExternalDragTarget(null);
           } else if (event.payload.type === 'drop') {
+            clearFolderTimer();
             setIsDraggingOverApp(false);
+            setExternalDragTarget(null);
             const paths = event.payload.paths;
             if (paths && paths.length > 0) {
               const m3uPaths = paths.filter(p => /\.(m3u8|m3u)$/i.test(p));
@@ -1031,7 +1118,11 @@ export default function App() {
                 } else if (plEl) {
                   const plId = plEl.id.slice('sidebar-playlist-'.length);
                   const targetPl = playlistsRef.current.find(p => p.id === plId);
-                  if (targetPl && !targetPl.isSmart) {
+                  if (targetPl?.isSmart) {
+                    // Smart playlists are rule-driven; ignore direct drops onto them
+                    return;
+                  }
+                  if (targetPl) {
                     dropTargetPlaylistId = targetPl.id;
                   }
                 } else if (!libEl) {
@@ -1160,6 +1251,7 @@ export default function App() {
 
     return () => {
       isMounted = false;
+      clearFolderTimer();
       if (unlisten) {
         unlisten();
       }
@@ -1706,6 +1798,13 @@ export default function App() {
 
   // Global Drag & Drop state
   const [isDraggingOverApp, setIsDraggingOverApp] = useState<boolean>(false);
+  const [externalDragTarget, setExternalDragTarget] = useState<{
+    kind: 'playlist' | 'device' | 'library' | 'smart-blocked';
+    id: string;
+    name: string;
+  } | null>(null);
+  const externalDragTargetRef = useRef(externalDragTarget);
+  externalDragTargetRef.current = externalDragTarget;
   const [isImportingFiles, setIsImportingFiles] = useState<boolean>(false);
   const [importProgress, setImportProgress] = useState<{ current: number; total: number; statusText?: string; phase?: 'scanning' | 'importing' } | null>(null);
 
@@ -3670,11 +3769,14 @@ function hashString(str: string): string {
       }
 
       const duplicateTracks: Track[] = [];
+      const unmatchedPaths: string[] = [];
+      const unmatchedFiles: File[] = [];
       if (pathsArray.length > 0) {
         for (const p of pathsArray) {
           const norm = p.replace(/\\/g, '/').toLowerCase();
           const match = existingByPath.get(norm);
           if (match) duplicateTracks.push(match);
+          else unmatchedPaths.push(p);
         }
       } else if (fileArray.length > 0) {
         for (const f of fileArray) {
@@ -3683,23 +3785,72 @@ function hashString(str: string): string {
             const norm = fPath.replace(/\\/g, '/').toLowerCase();
             const match = existingByPath.get(norm);
             if (match) duplicateTracks.push(match);
+            else unmatchedFiles.push(f);
+          } else {
+            unmatchedFiles.push(f);
           }
         }
       }
 
       if (duplicateTracks.length > 0) {
-        setIsImportingFiles(false);
-        setImportProgress(null);
-        const snapshotInput = pathsArray.length > 0 ? [...pathsArray] : [...fileArray];
-        setDuplicateAddRequest({
-          targetName: 'Library',
-          duplicateCount: duplicateTracks.length,
-          duplicateTitle: duplicateTracks[0]?.title,
-          onConfirm: () => {
-            void handleImportFiles(snapshotInput, targetPlaylistId, true);
-          },
-        });
-        return;
+        // When dropping directly into a playlist, reuse tracks already in the Library
+        // instead of duplicating them in the Library or prompting a Library-duplicate error.
+        if (targetPlaylistId && targetPlaylistId !== 'new') {
+          const existingIds = duplicateTracks.map(t => t.id);
+          setPlaylists(prev => {
+            const target = prev.find(p => p.id === targetPlaylistId);
+            if (!target || target.isSmart) return prev;
+            if (target.isFolder) {
+              const childPl = prev.find(p => p.parentId === target.id && !p.isFolder && !p.isSmart);
+              if (childPl) {
+                return prev.map(p => {
+                  if (p.id === childPl.id) {
+                    return { ...p, trackIds: Array.from(new Set([...p.trackIds, ...existingIds])) };
+                  }
+                  if (p.id === target.id) {
+                    return { ...p, collapsed: false };
+                  }
+                  return p;
+                });
+              }
+              const newChild: Playlist = {
+                id: `pl_${Date.now()}`,
+                name: 'New Playlist',
+                parentId: target.id,
+                systemType: 'user',
+                trackIds: Array.from(new Set(existingIds)),
+              };
+              return [...prev.map(p => (p.id === target.id ? { ...p, collapsed: false } : p)), newChild];
+            }
+            return prev.map(p =>
+              p.id === targetPlaylistId
+                ? { ...p, trackIds: Array.from(new Set([...p.trackIds, ...existingIds])) }
+                : p
+            );
+          });
+
+          // Continue importing only the genuinely new files (if any) into Library + targetPlaylistId
+          pathsArray = unmatchedPaths;
+          fileArray = unmatchedFiles;
+          if (pathsArray.length === 0 && fileArray.length === 0) {
+            setIsImportingFiles(false);
+            setImportProgress(null);
+            return;
+          }
+        } else {
+          setIsImportingFiles(false);
+          setImportProgress(null);
+          const snapshotInput = pathsArray.length > 0 ? [...pathsArray] : [...fileArray];
+          setDuplicateAddRequest({
+            targetName: 'Library',
+            duplicateCount: duplicateTracks.length,
+            duplicateTitle: duplicateTracks[0]?.title,
+            onConfirm: () => {
+              void handleImportFiles(snapshotInput, targetPlaylistId, true);
+            },
+          });
+          return;
+        }
       }
     }
 
@@ -4915,6 +5066,18 @@ function hashString(str: string): string {
             onSelectDevice={(dev) => setSelectedDevice(dev)}
             onEjectDevice={handleEjectDevice}
             onDropTracksToDevice={handleDropTracksToDevice}
+            externalDragTargetId={
+              externalDragTarget?.kind === 'playlist'
+                ? externalDragTarget.id
+                : externalDragTarget?.kind === 'device'
+                  ? `device-${externalDragTarget.id}`
+                  : externalDragTarget?.kind === 'library'
+                    ? externalDragTarget.id
+                    : null
+            }
+            externalDragBlockedPlaylistId={
+              externalDragTarget?.kind === 'smart-blocked' ? externalDragTarget.id : null
+            }
           />
           {/* Resize handle */}
           <div
@@ -5044,6 +5207,58 @@ function hashString(str: string): string {
               )}
             </div>
           )}
+
+          {/* Contextual External File Drag & Drop Overlay (confined to main pane so Sidebar playlists remain visible) */}
+          {isDraggingOverApp && (() => {
+            const activePl = playlists.find(p => p.id === selectedPlaylistId);
+            const isActiveUserPlaylist = Boolean(
+              !selectedDevice &&
+              activePl &&
+              (!activePl.systemType || activePl.systemType === 'user') &&
+              !activePl.isSmart &&
+              !activePl.isFolder
+            );
+            let headline = 'Drop Audio Files to Import into Library';
+            let subtext = 'Drop onto any playlist in the Sidebar, or drop here to import into your Library';
+            let isBlocked = false;
+
+            if (externalDragTarget?.kind === 'playlist') {
+              headline = `Drop to Add to "${externalDragTarget.name}"`;
+              subtext = 'Songs already in your Library will be linked without duplicating';
+            } else if (externalDragTarget?.kind === 'smart-blocked') {
+              headline = `"${externalDragTarget.name}" is a Smart Playlist`;
+              subtext = 'Smart Playlists update automatically from rules — drop onto a regular playlist or Library instead';
+              isBlocked = true;
+            } else if (externalDragTarget?.kind === 'device') {
+              headline = `Drop to Sync to "${externalDragTarget.name}"`;
+              subtext = 'Imports into Library and transfers to the selected device';
+            } else if (externalDragTarget?.kind === 'library') {
+              headline = 'Drop Audio Files to Import into Library';
+              subtext = 'Supports MP3, WAV, FLAC, M4A, AAC, OGG, AIFF, and M3U/M3U8 playlists';
+            } else if (selectedDevice) {
+              headline = `Drop to Sync to "${selectedDevice.name}"`;
+              subtext = 'Imports into Library and transfers to the connected device';
+            } else if (isActiveUserPlaylist && activePl) {
+              headline = `Drop to Add to "${activePl.name}"`;
+              subtext = 'Songs already in your Library will be linked without duplicating';
+            }
+
+            return (
+              <div
+                className={`absolute inset-0 z-40 flex flex-col items-center justify-center p-8 pointer-events-none animate-in fade-in duration-100 border-2 border-dashed m-2 rounded-xl ${
+                  isBlocked
+                    ? 'bg-red-950/75 border-red-400/70 text-white backdrop-blur-sm'
+                    : 'bg-indigo-950/80 border-blue-400/70 text-white backdrop-blur-sm'
+                }`}
+              >
+                <Upload className={`w-14 h-14 mb-3 ${isBlocked ? 'text-red-300' : 'text-blue-300 animate-bounce'}`} />
+                <h2 className="text-xl font-bold tracking-tight text-center">{headline}</h2>
+                <p className={`text-xs mt-2 text-center max-w-md ${isBlocked ? 'text-red-200' : 'text-indigo-200'}`}>
+                  {subtext}
+                </p>
+              </div>
+            );
+          })()}
         </main>
       </div>
 
@@ -5124,15 +5339,6 @@ function hashString(str: string): string {
         isDeviceView={Boolean(selectedDevice)}
         hideMenuBarButtons={true}
       />
-
-      {/* Global Drag & Drop Overlay */}
-      {isDraggingOverApp && (
-        <div className="absolute inset-0 z-50 bg-indigo-950/90 backdrop-blur-md flex flex-col items-center justify-center text-white p-8 pointer-events-none animate-in fade-in duration-150">
-          <Upload className="w-16 h-16 mb-4 text-indigo-400 animate-bounce" />
-          <h2 className="text-2xl font-bold tracking-tight">Drop Audio Files to Import into Library</h2>
-          <p className="text-sm text-indigo-200 mt-2">Supports MP3, WAV, FLAC, M4A, AAC, OGG files</p>
-        </div>
-      )}
 
       {/* File Parsing Loading Overlay */}
       {isImportingFiles && (
