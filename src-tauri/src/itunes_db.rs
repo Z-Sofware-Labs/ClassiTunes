@@ -6,6 +6,17 @@ use std::path::Path;
 const MAC_EPOCH_OFFSET: u32 = 2_082_844_800; // Seconds between Jan 1 1904 and Jan 1 1970
 
 #[derive(Debug, Clone)]
+pub struct IpodPlaylistSpec {
+    pub name: String,
+    /// Normalized `artist|title` keys matching tracks that belong to this playlist
+    pub track_identities: Vec<String>,
+}
+
+fn ipod_track_identity(artist: &str, title: &str) -> String {
+    format!("{}|{}", artist.trim().to_lowercase(), title.trim().to_lowercase())
+}
+
+#[derive(Debug, Clone)]
 pub struct IpodTrackEntry {
     pub file_path_colon: String, // e.g. ":iPod_Control:Music:F00:ITUN_0001.mp3"
     pub title: String,
@@ -337,10 +348,12 @@ fn build_mhsd(section_type: u32, payload: &[u8]) -> Vec<u8> {
 
 /// Builds the root mhbd (Master Database) container chunk.
 /// Header length is 0xBC (188 bytes), standard for iTunes 7.3+ and necessary
-/// for holding the hash58 HMAC-SHA1 signature for iPod Classic / Nano.
-fn build_mhbd(mhsd_tracks: &[u8], mhsd_playlists: &[u8]) -> Vec<u8> {
+/// for holding the hash58 signature for iPod Classic / Nano.
+/// Includes mhsd sections 1 (tracks), 2 (playlists), and 3 (podcast/playlist shadow for Classic 6G/7G).
+fn build_mhbd(mhsd_tracks: &[u8], mhsd_playlists: &[u8], mhsd_podcasts: &[u8]) -> Vec<u8> {
     let header_len: u32 = 0xBC; // 188 bytes
-    let total_len: u32 = header_len + mhsd_tracks.len() as u32 + mhsd_playlists.len() as u32;
+    let total_len: u32 =
+        header_len + mhsd_tracks.len() as u32 + mhsd_playlists.len() as u32 + mhsd_podcasts.len() as u32;
 
     let mut buf = vec![0u8; header_len as usize];
     buf[0..4].copy_from_slice(b"mhbd");
@@ -348,16 +361,18 @@ fn build_mhbd(mhsd_tracks: &[u8], mhsd_playlists: &[u8]) -> Vec<u8> {
     buf[8..12].copy_from_slice(&total_len.to_le_bytes());
     buf[12..16].copy_from_slice(&1u32.to_le_bytes()); // unk1 = 1
     buf[16..20].copy_from_slice(&0x19u32.to_le_bytes()); // version = 0x19 (iTunes 7.x schema)
-    buf[20..24].copy_from_slice(&2u32.to_le_bytes()); // 2 children (tracks + playlists)
+    buf[20..24].copy_from_slice(&3u32.to_le_bytes()); // 3 children (tracks + playlists + type-3 shadow)
     let db_id: u64 = 0x434c4153_53495455; // 'CLASSITU' in hex
-    buf[24..32].copy_from_slice(&db_id.to_le_bytes());
-    buf[32..34].copy_from_slice(&2u16.to_le_bytes()); // language = 2 (English)
-    buf[34..42].copy_from_slice(&db_id.to_le_bytes()); // library persistent ID
+    buf[0x18..0x20].copy_from_slice(&db_id.to_le_bytes()); // db_id
+    buf[0x20..0x22].copy_from_slice(&2u16.to_le_bytes()); // platform = 2 (Windows/standard)
+    buf[0x46..0x48].copy_from_slice(b"en"); // language_id = "en"
+    buf[0x48..0x50].copy_from_slice(&db_id.to_le_bytes()); // db_persistent_id
 
     let mut out = Vec::with_capacity(total_len as usize);
     out.extend_from_slice(&buf);
     out.extend_from_slice(mhsd_tracks);
     out.extend_from_slice(mhsd_playlists);
+    out.extend_from_slice(mhsd_podcasts);
     out
 }
 
@@ -642,16 +657,89 @@ fn build_artwork_mhfd(mhsd: &[u8], num_images: u32) -> Vec<u8> {
     out
 }
 
+/// Detects whether the mounted iPod is a Classic 6G/6.5G/7G or Nano 3G/4G
+/// (which use Cover Flow RGB565 artwork formats F1061/F1055/F1060 instead of F1024/F1031).
+fn is_classic_6g_or_nano_3g(mount_point: &Path) -> bool {
+    let device_dir = mount_point.join("iPod_Control").join("Device");
+    for name in ["SysInfo", "SysInfoExtended", "sysinfo"] {
+        if let Ok(content) = fs::read_to_string(device_dir.join(name)) {
+            let lower = content.to_lowercase();
+            // Known Apple model numbers for iPod Classic 6G/6.5G/7G & Nano 3G/4G
+            const CLASSIC_MODELS: &[&str] = &[
+                "mb029", "mb145", "mb147", "mb150", // Classic 6G (80GB/160GB)
+                "mb562", "mb565",                   // Classic 6.5G (120GB)
+                "mc293", "mc297",                   // Classic 7G (160GB)
+                "ma978", "ma980", "mb249", "mb253", "mb257", "mb261", // Nano 3G
+                "mb598", "mb732", "mb735", "mb739", "mb742", "mb745", // Nano 4G
+            ];
+            if CLASSIC_MODELS.iter().any(|m| lower.contains(m))
+                || lower.contains("ipod classic")
+                || lower.contains("nano 3g")
+                || lower.contains("nano 4g")
+                || lower.contains("firewireguid")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn generate_and_write_artwork_db(
     mount_point: &Path,
     tracks: &[IpodTrackEntry],
 ) -> Vec<IpodTrackEntry> {
-    let mut updated_tracks = tracks.to_vec();
-    let mut f1024_stream: Vec<u8> = Vec::new();
-    let mut f1031_stream: Vec<u8> = Vec::new();
+    use std::io::{BufWriter, Write};
 
-    // Cache: raw image hash -> (offset_1024, offset_1031, orig_size)
-    let mut art_cache: HashMap<u64, (u32, u32, u32)> = HashMap::new();
+    let mut updated_tracks = tracks.to_vec();
+    let use_classic_6g_formats = is_classic_6g_or_nano_3g(mount_point);
+    let artwork_dir = mount_point.join("iPod_Control").join("Artwork");
+
+    // Stream encoded RGB565 frames directly to disk via BufWriter<File> instead of buffering
+    // hundreds of megabytes of .ithmb streams in RAM on large libraries.
+    struct IthmbWriter {
+        writer: Option<BufWriter<fs::File>>,
+        offset: u32,
+        path: std::path::PathBuf,
+    }
+    impl IthmbWriter {
+        fn new(path: std::path::PathBuf) -> Self {
+            Self {
+                writer: None,
+                offset: 0,
+                path,
+            }
+        }
+        fn append(&mut self, data: &[u8]) -> Option<u32> {
+            if self.writer.is_none() {
+                if let Some(parent) = self.path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let file = fs::File::create(&self.path).ok()?;
+                self.writer = Some(BufWriter::with_capacity(64 * 1024, file));
+            }
+            let start = self.offset;
+            self.writer.as_mut()?.write_all(data).ok()?;
+            self.offset = self.offset.saturating_add(data.len() as u32);
+            Some(start)
+        }
+        fn flush(&mut self) {
+            if let Some(ref mut w) = self.writer {
+                let _ = w.flush();
+            }
+        }
+    }
+
+    // 5G Video / Nano 1G-2G writers
+    let mut w1024 = IthmbWriter::new(artwork_dir.join("F1024_1.ithmb"));
+    let mut w1031 = IthmbWriter::new(artwork_dir.join("F1031_1.ithmb"));
+    // Classic 6G/6.5G/7G & Nano 3G/4G Cover Flow writers
+    let mut w1061 = IthmbWriter::new(artwork_dir.join("F1061_1.ithmb")); // 56x56
+    let mut w1055 = IthmbWriter::new(artwork_dir.join("F1055_1.ithmb")); // 128x128
+    let mut w1060 = IthmbWriter::new(artwork_dir.join("F1060_1.ithmb")); // 320x320
+
+    // Cache: raw image hash -> (off_a, off_b, off_c, orig_size)
+    let mut art_cache: HashMap<u64, (u32, u32, u32, u32)> = HashMap::new();
     let mut mhiis: Vec<Vec<u8>> = Vec::new();
 
     for (i, track) in updated_tracks.iter_mut().enumerate() {
@@ -663,63 +751,128 @@ fn generate_and_write_artwork_db(
             let orig_len = cover_bytes.len() as u32;
             let hash = hash_bytes(&cover_bytes);
 
-            let (off_1024, off_1031, orig_size) = if let Some(&(o1024, o1031, osz)) = art_cache.get(&hash) {
-                (o1024, o1031, osz)
+            if use_classic_6g_formats {
+                let (off_1061, off_1055, off_1060, orig_size) =
+                    if let Some(&(o1, o2, o3, osz)) = art_cache.get(&hash) {
+                        (o1, o2, o3, osz)
+                    } else {
+                        let rgb_56 = convert_image_to_rgb565(&cover_bytes, 56, 56);
+                        let rgb_128 = convert_image_to_rgb565(&cover_bytes, 128, 128);
+                        let rgb_320 = convert_image_to_rgb565(&cover_bytes, 320, 320);
+                        match (rgb_56, rgb_128, rgb_320) {
+                            (Some(b56), Some(b128), Some(b320)) => {
+                                match (w1061.append(&b56), w1055.append(&b128), w1060.append(&b320)) {
+                                    (Some(o1), Some(o2), Some(o3)) => {
+                                        art_cache.insert(hash, (o1, o2, o3, orig_len));
+                                        (o1, o2, o3, orig_len)
+                                    }
+                                    _ => {
+                                        track.has_artwork = false;
+                                        continue;
+                                    }
+                                }
+                            }
+                            _ => {
+                                track.has_artwork = false;
+                                continue;
+                            }
+                        }
+                    };
+
+                let image_item_id = (mhiis.len() + 1) as u32;
+                let formats = [
+                    ArtworkFormatDescriptor {
+                        format_id: 1061,
+                        ithmb_colon_path: ":iPod_Control:Artwork:F1061_1.ithmb",
+                        width: 56,
+                        height: 56,
+                        frame_size: 56 * 56 * 2,
+                        offset: off_1061,
+                    },
+                    ArtworkFormatDescriptor {
+                        format_id: 1055,
+                        ithmb_colon_path: ":iPod_Control:Artwork:F1055_1.ithmb",
+                        width: 128,
+                        height: 128,
+                        frame_size: 128 * 128 * 2,
+                        offset: off_1055,
+                    },
+                    ArtworkFormatDescriptor {
+                        format_id: 1060,
+                        ithmb_colon_path: ":iPod_Control:Artwork:F1060_1.ithmb",
+                        width: 320,
+                        height: 320,
+                        frame_size: 320 * 320 * 2,
+                        offset: off_1060,
+                    },
+                ];
+                mhiis.push(build_mhii(image_item_id, song_id, orig_size, &formats));
+                track.has_artwork = true;
             } else {
-                let rgb_1024 = convert_image_to_rgb565(&cover_bytes, 100, 100);
-                let rgb_1031 = convert_image_to_rgb565(&cover_bytes, 128, 128);
+                let (off_1024, off_1031, _, orig_size) =
+                    if let Some(&(o1024, o1031, o3, osz)) = art_cache.get(&hash) {
+                        (o1024, o1031, o3, osz)
+                    } else {
+                        let rgb_1024 = convert_image_to_rgb565(&cover_bytes, 100, 100);
+                        let rgb_1031 = convert_image_to_rgb565(&cover_bytes, 128, 128);
 
-                match (rgb_1024, rgb_1031) {
-                    (Some(b1024), Some(b1031)) => {
-                        let cur_off_1024 = f1024_stream.len() as u32;
-                        f1024_stream.extend_from_slice(&b1024);
+                        match (rgb_1024, rgb_1031) {
+                            (Some(b1024), Some(b1031)) => {
+                                match (w1024.append(&b1024), w1031.append(&b1031)) {
+                                    (Some(cur_off_1024), Some(cur_off_1031)) => {
+                                        art_cache.insert(hash, (cur_off_1024, cur_off_1031, 0, orig_len));
+                                        (cur_off_1024, cur_off_1031, 0, orig_len)
+                                    }
+                                    _ => {
+                                        track.has_artwork = false;
+                                        continue;
+                                    }
+                                }
+                            }
+                            _ => {
+                                track.has_artwork = false;
+                                continue;
+                            }
+                        }
+                    };
 
-                        let cur_off_1031 = f1031_stream.len() as u32;
-                        f1031_stream.extend_from_slice(&b1031);
+                let image_item_id = (mhiis.len() + 1) as u32;
+                let formats = [
+                    ArtworkFormatDescriptor {
+                        format_id: 1024,
+                        ithmb_colon_path: ":iPod_Control:Artwork:F1024_1.ithmb",
+                        width: 100,
+                        height: 100,
+                        frame_size: 20000,
+                        offset: off_1024,
+                    },
+                    ArtworkFormatDescriptor {
+                        format_id: 1031,
+                        ithmb_colon_path: ":iPod_Control:Artwork:F1031_1.ithmb",
+                        width: 128,
+                        height: 128,
+                        frame_size: 32768,
+                        offset: off_1031,
+                    },
+                ];
 
-                        art_cache.insert(hash, (cur_off_1024, cur_off_1031, orig_len));
-                        (cur_off_1024, cur_off_1031, orig_len)
-                    }
-                    _ => {
-                        track.has_artwork = false;
-                        continue;
-                    }
-                }
-            };
-
-            let image_item_id = (mhiis.len() + 1) as u32;
-            let formats = [
-                ArtworkFormatDescriptor {
-                    format_id: 1024,
-                    ithmb_colon_path: ":iPod_Control:Artwork:F1024_1.ithmb",
-                    width: 100,
-                    height: 100,
-                    frame_size: 20000,
-                    offset: off_1024,
-                },
-                ArtworkFormatDescriptor {
-                    format_id: 1031,
-                    ithmb_colon_path: ":iPod_Control:Artwork:F1031_1.ithmb",
-                    width: 128,
-                    height: 128,
-                    frame_size: 32768,
-                    offset: off_1031,
-                },
-            ];
-
-            let mhii = build_mhii(image_item_id, song_id, orig_size, &formats);
-            mhiis.push(mhii);
-            track.has_artwork = true;
+                let mhii = build_mhii(image_item_id, song_id, orig_size, &formats);
+                mhiis.push(mhii);
+                track.has_artwork = true;
+            }
         } else {
             track.has_artwork = false;
         }
     }
 
-    let artwork_dir = mount_point.join("iPod_Control").join("Artwork");
+    w1024.flush();
+    w1031.flush();
+    w1061.flush();
+    w1055.flush();
+    w1060.flush();
+
     if !mhiis.is_empty() {
         let _ = fs::create_dir_all(&artwork_dir);
-        let _ = fs::write(artwork_dir.join("F1024_1.ithmb"), &f1024_stream);
-        let _ = fs::write(artwork_dir.join("F1031_1.ithmb"), &f1031_stream);
 
         let mhli = build_artwork_mhli(&mhiis);
         let mhsd = build_artwork_mhsd(&mhli);
@@ -743,6 +896,7 @@ pub fn generate_and_write_ipod_db(
     mount_point: &Path,
     tracks: &[IpodTrackEntry],
     user_playlist_name: Option<&str>,
+    user_playlists: &[IpodPlaylistSpec],
 ) -> Result<(), String> {
     let itunes_dir = mount_point.join("iPod_Control").join("iTunes");
     if let Err(e) = fs::create_dir_all(&itunes_dir) {
@@ -755,26 +909,51 @@ pub fn generate_and_write_ipod_db(
     // 2. Build mhits for all tracks with verified artwork flags
     let mut mhits = Vec::with_capacity(tracks_with_artwork.len());
     let mut track_ids = Vec::with_capacity(tracks_with_artwork.len());
+    let mut id_by_identity: HashMap<String, Vec<u32>> = HashMap::new();
 
     for (i, t) in tracks_with_artwork.iter().enumerate() {
         let tid = (i + 1) as u32;
         track_ids.push(tid);
         mhits.push(build_mhit(tid, t));
+        let ident = ipod_track_identity(&t.artist, &t.title);
+        id_by_identity.entry(ident).or_default().push(tid);
     }
 
     // 3. Build mhlt (Tracklist) and mhsd (Section 1)
     let mhlt = build_mhlt(&mhits);
     let mhsd_tracks = build_mhsd(1, &mhlt);
 
-    // 4. Build playlists
+    // 4. Build playlists (Master + individual user playlists)
     let mut playlists = Vec::new();
 
     // Master Playlist (contains all tracks)
     let master_playlist = build_mhyp("iPod", true, &track_ids, 0x1000000000000001);
     playlists.push(master_playlist);
 
-    // User playlist (if requested)
-    if let Some(pl_name) = user_playlist_name {
+    if !user_playlists.is_empty() {
+        for (idx, pl_spec) in user_playlists.iter().enumerate() {
+            let trimmed_name = pl_spec.name.trim();
+            if trimmed_name.is_empty() {
+                continue;
+            }
+            let mut pl_track_ids: Vec<u32> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for raw_ident in &pl_spec.track_identities {
+                let key = raw_ident.trim().to_lowercase();
+                if let Some(tids) = id_by_identity.get(&key) {
+                    for &tid in tids {
+                        if seen.insert(tid) {
+                            pl_track_ids.push(tid);
+                        }
+                    }
+                }
+            }
+            if !pl_track_ids.is_empty() {
+                let persistent_id = 0x1000000000000002u64.wrapping_add(idx as u64);
+                playlists.push(build_mhyp(trimmed_name, false, &pl_track_ids, persistent_id));
+            }
+        }
+    } else if let Some(pl_name) = user_playlist_name {
         if !pl_name.trim().is_empty() && !track_ids.is_empty() {
             let user_pl = build_mhyp(pl_name.trim(), false, &track_ids, 0x1000000000000002);
             playlists.push(user_pl);
@@ -783,12 +962,13 @@ pub fn generate_and_write_ipod_db(
 
     let mhlp = build_mhlp(&playlists);
     let mhsd_playlists = build_mhsd(2, &mhlp);
+    // Section 3 is the podcast/playlist shadow expected by iPod Classic 6G/7G & Nano 3G/4G firmware
+    let mhsd_podcasts = build_mhsd(3, &mhlp);
 
     // 5. Build root mhbd
-    let mut mhbd = build_mhbd(&mhsd_tracks, &mhsd_playlists);
+    let mut mhbd = build_mhbd(&mhsd_tracks, &mhsd_playlists, &mhsd_podcasts);
 
     // 6. Sign with hash58 if device has a FireWire GUID (iPod Classic 6G/6.5G/7G, Nano 3G/4G)
-    // This HMAC-SHA1 signature is required by Apple's stock firmware to prevent "0 Songs" rejection.
     if let Some(guid) = read_ipod_firewire_guid(mount_point) {
         sign_itunes_db_hash58(&mut mhbd, guid);
     }
@@ -811,6 +991,7 @@ pub fn generate_and_write_ipod_db(
 pub fn rebuild_ipod_db_from_device(
     mount_point: &Path,
     user_playlist_name: Option<&str>,
+    user_playlists: &[IpodPlaylistSpec],
 ) -> Result<(), String> {
     if !mount_point.join("iPod_Control").exists() {
         return Ok(());
@@ -858,14 +1039,228 @@ pub fn rebuild_ipod_db_from_device(
         });
     }
 
-    generate_and_write_ipod_db(mount_point, &entries, user_playlist_name)
+    generate_and_write_ipod_db(mount_point, &entries, user_playlist_name, user_playlists)
 }
 
 // ============================================================================
 // iPod Classic (6G/6.5G/7G) & Nano (3G/4G) Checksum Signature (hash58)
 // ============================================================================
 
-/// Reads the device's hardware FireWire GUID from iPod_Control/Device/SysInfo or SysInfoExtended.
+fn parse_guid_hex(raw: &str) -> Option<u64> {
+    let clean_hex = raw
+        .trim()
+        .strip_prefix("0x")
+        .or_else(|| raw.trim().strip_prefix("0X"))
+        .unwrap_or(raw.trim())
+        .trim();
+    let hex_digits: String = clean_hex.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if hex_digits.is_empty() {
+        return None;
+    }
+    u64::from_str_radix(&hex_digits, 16).ok().filter(|&g| g != 0)
+}
+
+/// Parses a FireWire GUID from either plain-text `SysInfo` (`FirewireGuid: 0x...`)
+/// or XML plist `SysInfoExtended` (`<key>FireWireGUID</key><string>...</string>`).
+pub fn parse_firewire_guid_from_content(content: &str) -> Option<u64> {
+    // 1. Plain-text SysInfo key-value format
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_lowercase();
+        if lower.starts_with("firewireguid:")
+            || lower.starts_with("firewire_guid:")
+            || lower.starts_with("guid:")
+        {
+            if let Some(pos) = trimmed.find(':') {
+                if let Some(guid) = parse_guid_hex(&trimmed[pos + 1..]) {
+                    return Some(guid);
+                }
+            }
+        }
+    }
+
+    // 2. XML plist SysInfoExtended format: <key>FireWireGUID</key> ... <string>HEX</string>
+    let lower_all = content.to_lowercase();
+    if let Some(key_pos) = lower_all.find("<key>firewireguid</key>") {
+        let after_key = &content[key_pos + "<key>firewireguid</key>".len()..];
+        let after_key_lower = &lower_all[key_pos + "<key>firewireguid</key>".len()..];
+        if let Some(str_start) = after_key_lower.find("<string>") {
+            let val_start = str_start + "<string>".len();
+            if let Some(str_end) = after_key_lower[val_start..].find("</string>") {
+                let raw_val = &after_key[val_start..val_start + str_end];
+                if let Some(guid) = parse_guid_hex(raw_val) {
+                    return Some(guid);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Queries the OS USB/storage device serial number as a fallback FireWire GUID
+/// when `SysInfo` / `SysInfoExtended` does not list `FirewireGuid`.
+#[cfg(target_os = "windows")]
+fn read_usb_serial_firewire_guid(mount_point: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::{
+        PropertyStandardQuery, StorageDeviceProperty, IOCTL_STORAGE_QUERY_PROPERTY,
+        STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY,
+    };
+
+    let s = mount_point.to_string_lossy();
+    let drive_letter = s.chars().next()?.to_ascii_uppercase();
+    if !drive_letter.is_ascii_alphabetic() {
+        return None;
+    }
+    let vol_path = format!(r"\\.\{drive_letter}:");
+    let wide: Vec<u16> = std::ffi::OsStr::new(&vol_path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let handle = CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            Default::default(),
+            None,
+        )
+        .ok()?;
+
+        let query = STORAGE_PROPERTY_QUERY {
+            PropertyId: StorageDeviceProperty,
+            QueryType: PropertyStandardQuery,
+            AdditionalParameters: [0],
+        };
+        let mut out_buf = [0u8; 1024];
+        let mut bytes_ret = 0u32;
+        let ok = DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(&query as *const _ as *const _),
+            std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            Some(out_buf.as_mut_ptr() as *mut _),
+            out_buf.len() as u32,
+            Some(&mut bytes_ret),
+            None,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+
+        if !ok || (bytes_ret as usize) < std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
+            return None;
+        }
+        let desc = &*(out_buf.as_ptr() as *const STORAGE_DEVICE_DESCRIPTOR);
+        let offset = desc.SerialNumberOffset as usize;
+        if offset == 0 || offset >= out_buf.len() {
+            return None;
+        }
+        let end = out_buf[offset..]
+            .iter()
+            .position(|&b| b == 0)
+            .map(|p| offset + p)
+            .unwrap_or(out_buf.len());
+        let serial_str = std::str::from_utf8(&out_buf[offset..end]).ok()?.trim();
+        let hex: String = serial_str.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+        // iPod Classic FireWire GUID is the first 16 hex digits of the USB serial
+        if hex.len() >= 16 {
+            return parse_guid_hex(&hex[..16]);
+        }
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_usb_serial_firewire_guid(mount_point: &Path) -> Option<u64> {
+    let target = mount_point.to_string_lossy();
+    let mounts = fs::read_to_string("/proc/mounts").ok()?;
+    for line in mounts.lines() {
+        let mut parts = line.split_whitespace();
+        let dev = parts.next()?;
+        let mnt = parts.next()?;
+        if mnt == target.trim_end_matches('/') && dev.starts_with("/dev/") {
+            let dev_name = dev.trim_start_matches("/dev/");
+            let base_dev = dev_name.trim_end_matches(|c: char| c.is_ascii_digit());
+            let mut cur = Path::new("/sys/block").join(base_dev).join("device");
+            for _ in 0..5 {
+                if let Ok(serial) = fs::read_to_string(cur.join("serial")) {
+                    let hex: String = serial.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+                    if hex.len() >= 16 {
+                        if let Some(g) = parse_guid_hex(&hex[..16]) {
+                            return Some(g);
+                        }
+                    }
+                }
+                cur = cur.join("..");
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn read_usb_serial_firewire_guid(mount_point: &Path) -> Option<u64> {
+    // Query diskutil for the volume's BSD device identifier, then inspect ioreg for its USB Serial Number
+    let info_out = std::process::Command::new("diskutil")
+        .args(["info", &mount_point.to_string_lossy()])
+        .output()
+        .ok()?;
+    if info_out.status.success() {
+        let info_str = String::from_utf8_lossy(&info_out.stdout);
+        for line in info_str.lines() {
+            let trimmed = line.trim();
+            if let Some(val) = trimmed.strip_prefix("Disk / Partition UUID:").or_else(|| trimmed.strip_prefix("Volume UUID:")) {
+                let _ = val;
+            }
+        }
+    }
+    let ioreg_out = std::process::Command::new("ioreg")
+        .args(["-p", "IOUSB", "-l", "-w", "0"])
+        .output()
+        .ok()?;
+    if !ioreg_out.status.success() {
+        return None;
+    }
+    let ioreg_str = String::from_utf8_lossy(&ioreg_out.stdout);
+    let mut in_ipod_block = false;
+    for line in ioreg_str.lines() {
+        let lower = line.to_lowercase();
+        if lower.contains("ipod") {
+            in_ipod_block = true;
+        } else if in_ipod_block && (lower.contains("\"usb serial number\"") || lower.contains("\"kusbserialnumberstring\"")) {
+            if let Some(eq) = line.find('=') {
+                let raw = line[eq + 1..].trim().trim_matches('"');
+                let hex: String = raw.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+                if hex.len() >= 16 {
+                    if let Some(g) = parse_guid_hex(&hex[..16]) {
+                        return Some(g);
+                    }
+                }
+            }
+        } else if in_ipod_block && line.trim() == "}" {
+            in_ipod_block = false;
+        }
+    }
+    None
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+fn read_usb_serial_firewire_guid(_mount_point: &Path) -> Option<u64> {
+    None
+}
+
+/// Reads the device's hardware FireWire GUID from iPod_Control/Device/SysInfo, SysInfoExtended,
+/// or falls back to querying the mounted USB storage device serial number.
 /// Returns the 64-bit GUID integer if present.
 pub fn read_ipod_firewire_guid(mount_point: &Path) -> Option<u64> {
     let device_dir = mount_point.join("iPod_Control").join("Device");
@@ -877,62 +1272,133 @@ pub fn read_ipod_firewire_guid(mount_point: &Path) -> Option<u64> {
 
     for path in &candidates {
         if let Ok(content) = fs::read_to_string(path) {
-            for line in content.lines() {
-                let trimmed = line.trim();
-                let lower = trimmed.to_lowercase();
-                if lower.starts_with("firewireguid:")
-                    || lower.starts_with("firewire_guid:")
-                    || lower.starts_with("guid:")
-                {
-                    if let Some(pos) = trimmed.find(':') {
-                        let val_part = trimmed[pos + 1..].trim();
-                        let clean_hex = val_part
-                            .strip_prefix("0x")
-                            .or_else(|| val_part.strip_prefix("0X"))
-                            .unwrap_or(val_part)
-                            .trim();
-                        let hex_digits: String =
-                            clean_hex.chars().filter(|c| c.is_ascii_hexdigit()).collect();
-                        if !hex_digits.is_empty() {
-                            if let Ok(guid) = u64::from_str_radix(&hex_digits, 16) {
-                                if guid != 0 {
-                                    return Some(guid);
-                                }
-                            }
-                        }
-                    }
-                }
+            if let Some(guid) = parse_firewire_guid_from_content(&content) {
+                return Some(guid);
             }
         }
     }
-    None
+    read_usb_serial_firewire_guid(mount_point)
 }
 
-/// Computes the HMAC-SHA1 `hash58` signature for an iTunesDB buffer and embeds it
-/// at offset 0x58 (88 decimal) of the `mhbd` header, setting hash indicator at 0x50.
+// BSD-3-Clause hash58 key derivation (originally by Christophe Fergeau & wtbw in libgpod/itdb_hash58.c).
+// Table 1 = standard AES S-Box; Table 2 = standard AES Inverse S-Box.
+const HASH58_TABLE1: [u8; 256] = [
+    0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76,
+    0xCA, 0x82, 0xC9, 0x7D, 0xFA, 0x59, 0x47, 0xF0, 0xAD, 0xD4, 0xA2, 0xAF, 0x9C, 0xA4, 0x72, 0xC0,
+    0xB7, 0xFD, 0x93, 0x26, 0x36, 0x3F, 0xF7, 0xCC, 0x34, 0xA5, 0xE5, 0xF1, 0x71, 0xD8, 0x31, 0x15,
+    0x04, 0xC7, 0x23, 0xC3, 0x18, 0x96, 0x05, 0x9A, 0x07, 0x12, 0x80, 0xE2, 0xEB, 0x27, 0xB2, 0x75,
+    0x09, 0x83, 0x2C, 0x1A, 0x1B, 0x6E, 0x5A, 0xA0, 0x52, 0x3B, 0xD6, 0xB3, 0x29, 0xE3, 0x2F, 0x84,
+    0x53, 0xD1, 0x00, 0xED, 0x20, 0xFC, 0xB1, 0x5B, 0x6A, 0xCB, 0xBE, 0x39, 0x4A, 0x4C, 0x58, 0xCF,
+    0xD0, 0xEF, 0xAA, 0xFB, 0x43, 0x4D, 0x33, 0x85, 0x45, 0xF9, 0x02, 0x7F, 0x50, 0x3C, 0x9F, 0xA8,
+    0x51, 0xA3, 0x40, 0x8F, 0x92, 0x9D, 0x38, 0xF5, 0xBC, 0xB6, 0xDA, 0x21, 0x10, 0xFF, 0xF3, 0xD2,
+    0xCD, 0x0C, 0x13, 0xEC, 0x5F, 0x97, 0x44, 0x17, 0xC4, 0xA7, 0x7E, 0x3D, 0x64, 0x5D, 0x19, 0x73,
+    0x60, 0x81, 0x4F, 0xDC, 0x22, 0x2A, 0x90, 0x88, 0x46, 0xEE, 0xB8, 0x14, 0xDE, 0x5E, 0x0B, 0xDB,
+    0xE0, 0x32, 0x3A, 0x0A, 0x49, 0x06, 0x24, 0x5C, 0xC2, 0xD3, 0xAC, 0x62, 0x91, 0x95, 0xE4, 0x79,
+    0xE7, 0xC8, 0x37, 0x6D, 0x8D, 0xD5, 0x4E, 0xA9, 0x6C, 0x56, 0xF4, 0xEA, 0x65, 0x7A, 0xAE, 0x08,
+    0xBA, 0x78, 0x25, 0x2E, 0x1C, 0xA6, 0xB4, 0xC6, 0xE8, 0xDD, 0x74, 0x1F, 0x4B, 0xBD, 0x8B, 0x8A,
+    0x70, 0x3E, 0xB5, 0x66, 0x48, 0x03, 0xF6, 0x0E, 0x61, 0x35, 0x57, 0xB9, 0x86, 0xC1, 0x1D, 0x9E,
+    0xE1, 0xF8, 0x98, 0x11, 0x69, 0xD9, 0x8E, 0x94, 0x9B, 0x1E, 0x87, 0xE9, 0xCE, 0x55, 0x28, 0xDF,
+    0x8C, 0xA1, 0x89, 0x0D, 0xBF, 0xE6, 0x42, 0x68, 0x41, 0x99, 0x2D, 0x0F, 0xB0, 0x54, 0xBB, 0x16,
+];
+
+const HASH58_TABLE2: [u8; 256] = [
+    0x52, 0x09, 0x6A, 0xD5, 0x30, 0x36, 0xA5, 0x38, 0xBF, 0x40, 0xA3, 0x9E, 0x81, 0xF3, 0xD7, 0xFB,
+    0x7C, 0xE3, 0x39, 0x82, 0x9B, 0x2F, 0xFF, 0x87, 0x34, 0x8E, 0x43, 0x44, 0xC4, 0xDE, 0xE9, 0xCB,
+    0x54, 0x7B, 0x94, 0x32, 0xA6, 0xC2, 0x23, 0x3D, 0xEE, 0x4C, 0x95, 0x0B, 0x42, 0xFA, 0xC3, 0x4E,
+    0x08, 0x2E, 0xA1, 0x66, 0x28, 0xD9, 0x24, 0xB2, 0x76, 0x5B, 0xA2, 0x49, 0x6D, 0x8B, 0xD1, 0x25,
+    0x72, 0xF8, 0xF6, 0x64, 0x86, 0x68, 0x98, 0x16, 0xD4, 0xA4, 0x5C, 0xCC, 0x5D, 0x65, 0xB6, 0x92,
+    0x6C, 0x70, 0x48, 0x50, 0xFD, 0xED, 0xB9, 0xDA, 0x5E, 0x15, 0x46, 0x57, 0xA7, 0x8D, 0x9D, 0x84,
+    0x90, 0xD8, 0xAB, 0x00, 0x8C, 0xBC, 0xD3, 0x0A, 0xF7, 0xE4, 0x58, 0x05, 0xB8, 0xB3, 0x45, 0x06,
+    0xD0, 0x2C, 0x1E, 0x8F, 0xCA, 0x3F, 0x0F, 0x02, 0xC1, 0xAF, 0xBD, 0x03, 0x01, 0x13, 0x8A, 0x6B,
+    0x3A, 0x91, 0x11, 0x41, 0x4F, 0x67, 0xDC, 0xEA, 0x97, 0xF2, 0xCF, 0xCE, 0xF0, 0xB4, 0xE6, 0x73,
+    0x96, 0xAC, 0x74, 0x22, 0xE7, 0xAD, 0x35, 0x85, 0xE2, 0xF9, 0x37, 0xE8, 0x1C, 0x75, 0xDF, 0x6E,
+    0x47, 0xF1, 0x1A, 0x71, 0x1D, 0x29, 0xC5, 0x89, 0x6F, 0xB7, 0x62, 0x0E, 0xAA, 0x18, 0xBE, 0x1B,
+    0xFC, 0x56, 0x3E, 0x4B, 0xC6, 0xD2, 0x79, 0x20, 0x9A, 0xDB, 0xC0, 0xFE, 0x78, 0xCD, 0x5A, 0xF4,
+    0x1F, 0xDD, 0xA8, 0x33, 0x88, 0x07, 0xC7, 0x31, 0xB1, 0x12, 0x10, 0x59, 0x27, 0x80, 0xEC, 0x5F,
+    0x60, 0x51, 0x7F, 0xA9, 0x19, 0xB5, 0x4A, 0x0D, 0x2D, 0xE5, 0x7A, 0x9F, 0x93, 0xC9, 0x9C, 0xEF,
+    0xA0, 0xE0, 0x3B, 0x4D, 0xAE, 0x2A, 0xF5, 0xB0, 0xC8, 0xEB, 0xBB, 0x3C, 0x83, 0x53, 0x99, 0x61,
+    0x17, 0x2B, 0x04, 0x7E, 0xBA, 0x77, 0xD6, 0x26, 0xE1, 0x69, 0x14, 0x63, 0x55, 0x21, 0x0C, 0x7D,
+];
+
+const HASH58_FIXED: [u8; 18] = [
+    0x67, 0x23, 0xFE, 0x30, 0x45, 0x33, 0xF8, 0x90, 0x99,
+    0x21, 0x07, 0xC1, 0xD0, 0x12, 0xB2, 0xA1, 0x07, 0x81,
+];
+
+fn hash58_gcd(mut a: u32, mut b: u32) -> u32 {
+    loop {
+        a %= b;
+        if a == 0 {
+            return b;
+        }
+        b %= a;
+        if b == 0 {
+            return a;
+        }
+    }
+}
+
+fn hash58_lcm(a: u32, b: u32) -> u32 {
+    if a == 0 || b == 0 {
+        return 1;
+    }
+    (a * b) / hash58_gcd(a, b)
+}
+
+/// Derives Apple's 20-byte `hash58` HMAC-SHA1 key from an 8-byte Big-Endian FireWire GUID.
+pub fn derive_hash58_key(firewire_id: &[u8; 8]) -> [u8; 20] {
+    let mut y = [0u8; 16];
+    for i in 0..4 {
+        let a = firewire_id[i * 2] as u32;
+        let b = firewire_id[i * 2 + 1] as u32;
+        let cur_lcm = hash58_lcm(a, b);
+        let hi = ((cur_lcm & 0xFF00) >> 8) as usize;
+        let lo = (cur_lcm & 0xFF) as usize;
+        y[i * 4] = HASH58_TABLE1[hi];
+        y[i * 4 + 1] = HASH58_TABLE2[hi];
+        y[i * 4 + 2] = HASH58_TABLE1[lo];
+        y[i * 4 + 3] = HASH58_TABLE2[lo];
+    }
+
+    let mut key_input = [0u8; 34];
+    key_input[..18].copy_from_slice(&HASH58_FIXED);
+    key_input[18..].copy_from_slice(&y);
+    sha1_digest(&key_input)
+}
+
+/// Computes Apple's exact `hash58` HMAC-SHA1 signature for an iTunesDB buffer
+/// (iPod Classic 6G/6.5G/7G & iPod Nano 3G/4G) and embeds it at offset `0x58..0x6C`,
+/// setting `hashing_scheme = 1` at `0x30..0x32` and masking `db_id` (`0x18..0x20`),
+/// `unk_0x32` (`0x32..0x46`), and `hash58` (`0x58..0x6C`) during computation.
 pub fn sign_itunes_db_hash58(itunes_db: &mut [u8], firewire_guid: u64) {
     if itunes_db.len() < 0xBC {
         return;
     }
-    // Verify root chunk magic
     if &itunes_db[0..4] != b"mhbd" {
         return;
     }
 
-    // Set hash scheme indicator at offset 0x50 (80 decimal) to 1
-    itunes_db[0x50..0x54].copy_from_slice(&1u32.to_le_bytes());
-
-    // Zero out the 20-byte hash field at offset 0x58 (88 decimal) prior to computing HMAC
+    // Save and zero masked header fields prior to computing HMAC-SHA1
+    let saved_db_id: [u8; 8] = itunes_db[0x18..0x20].try_into().unwrap_or([0; 8]);
+    let saved_unk32: [u8; 20] = itunes_db[0x32..0x46].try_into().unwrap_or([0; 20]);
+    itunes_db[0x18..0x20].fill(0);
+    itunes_db[0x32..0x46].fill(0);
     itunes_db[0x58..0x6C].fill(0);
 
-    // Key is the 8-byte FireWire GUID in Big-Endian (EUI-64 standard order)
-    let key = firewire_guid.to_be_bytes();
+    // Set hashing_scheme = 1 (ITDB_CHECKSUM_HASH58) at offset 0x30..0x32
+    itunes_db[0x30..0x32].copy_from_slice(&1u16.to_le_bytes());
 
-    // Compute HMAC-SHA1 over the entire iTunesDB buffer
-    let digest = hmac_sha1(&key, itunes_db);
+    // Derive Apple's 20-byte hash58 HMAC key from the 8-byte Big-Endian FireWire GUID
+    let guid_bytes = firewire_guid.to_be_bytes();
+    let derived_key = derive_hash58_key(&guid_bytes);
 
-    // Write the 20-byte digest back into offset 0x58..0x6C
+    // Compute HMAC-SHA1(derived_key, itunes_db) (hmac_sha1 zero-pads the 20-byte key to 64 bytes)
+    let digest = hmac_sha1(&derived_key, itunes_db);
+
+    // Write 20-byte digest to 0x58..0x6C and restore masked header fields
     itunes_db[0x58..0x6C].copy_from_slice(&digest);
+    itunes_db[0x18..0x20].copy_from_slice(&saved_db_id);
+    itunes_db[0x32..0x46].copy_from_slice(&saved_unk32);
 }
 
 /// Pure-Rust implementation of FIPS 180-1 / RFC 3174 SHA-1 digest.
@@ -1122,21 +1588,51 @@ mod tests {
         let master_playlist = build_mhyp("iPod", true, &[1], 0x1000000000000001);
         let mhlp = build_mhlp(&[master_playlist]);
         let mhsd_playlists = build_mhsd(2, &mhlp);
+        let mhsd_podcasts = build_mhsd(3, &mhlp);
 
-        let mut mhbd = build_mhbd(&mhsd_tracks, &mhsd_playlists);
+        let mut mhbd = build_mhbd(&mhsd_tracks, &mhsd_playlists, &mhsd_podcasts);
         assert_eq!(&mhbd[0..4], b"mhbd");
         assert_eq!(u32::from_le_bytes(mhbd[4..8].try_into().unwrap()), 0xBC);
+        assert_eq!(u32::from_le_bytes(mhbd[20..24].try_into().unwrap()), 3);
 
         // Sign with a sample FireWire GUID (e.g. 0x000A2700147FDCA9)
         let guid = 0x000A2700147FDCA9u64;
         sign_itunes_db_hash58(&mut mhbd, guid);
 
-        // Indicator at 0x50 should be 1
-        assert_eq!(u32::from_le_bytes(mhbd[0x50..0x54].try_into().unwrap()), 1);
+        // hashing_scheme at 0x30..0x32 should be 1 (u16 LE)
+        assert_eq!(u16::from_le_bytes(mhbd[0x30..0x32].try_into().unwrap()), 1);
 
-        // Digest at 0x58..0x6C must NOT be all zeros
-        let digest = &mhbd[0x58..0x6C];
-        assert_ne!(digest, &[0u8; 20]);
+        // Verify db_id at 0x18..0x20 was restored after masked hashing
+        assert_eq!(u64::from_le_bytes(mhbd[0x18..0x20].try_into().unwrap()), 0x434c4153_53495455);
+
+        // Verify language_id at 0x46..0x48 is "en"
+        assert_eq!(&mhbd[0x46..0x48], b"en");
+
+        // Digest at 0x58..0x6C must NOT be all zeros and must be deterministic on re-sign
+        let digest_first: [u8; 20] = mhbd[0x58..0x6C].try_into().unwrap();
+        assert_ne!(digest_first, [0u8; 20]);
+        sign_itunes_db_hash58(&mut mhbd, guid);
+        assert_eq!(&mhbd[0x58..0x6C], &digest_first);
+
+        // Derived key must differ from raw GUID and be deterministic
+        let k1 = derive_hash58_key(&guid.to_be_bytes());
+        let k2 = derive_hash58_key(&guid.to_be_bytes());
+        assert_eq!(k1, k2);
+        assert_ne!(&k1[..8], &guid.to_be_bytes());
+    }
+
+    #[test]
+    fn test_parse_firewire_guid_sysinfo_and_xml() {
+        let plain = "ModelNumStr: MB147\nFirewireGuid: 0x000A2700147FDCA9\n";
+        assert_eq!(parse_firewire_guid_from_content(plain), Some(0x000A2700147FDCA9));
+
+        let xml = r#"
+            <plist version="1.0"><dict>
+              <key>FireWireGUID</key>
+              <string>000A2700147FDCA9</string>
+            </dict></plist>
+        "#;
+        assert_eq!(parse_firewire_guid_from_content(xml), Some(0x000A2700147FDCA9));
     }
 }
 

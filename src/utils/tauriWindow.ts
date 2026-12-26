@@ -1633,6 +1633,7 @@ export interface DeviceSyncPayload {
   namingTemplate?: string;
   syncPlaylists: boolean;
   playlistName?: string;
+  playlists?: Array<{ name: string; trackIdentities: string[] }>;
   transcodeEnabled?: boolean;
   transcodeFormat?: string;
   transcodeBitrate?: number;
@@ -1640,6 +1641,18 @@ export interface DeviceSyncPayload {
   transcodeDownsample44k?: boolean;
   scaleArtwork500?: boolean;
   mirrorSync?: boolean;
+  iosAppBundleId?: string;
+}
+
+export interface IosUsbmuxdStatus {
+  available: boolean;
+  platform: string;
+  warning?: string | null;
+}
+
+export interface IosMusicAppInfo {
+  bundleId: string;
+  name: string;
 }
 
 export interface DeviceSyncResult {
@@ -1668,6 +1681,33 @@ export async function listConnectedDevices(): Promise<Mp3Device[]> {
     return await invoke<Mp3Device[]>('list_connected_devices');
   } catch (e) {
     console.warn('list_connected_devices failed:', e);
+    return [];
+  }
+}
+
+export async function checkIosUsbmuxdStatus(): Promise<IosUsbmuxdStatus> {
+  if (!isTauri()) return { available: false, platform: 'web', warning: null };
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<IosUsbmuxdStatus>('check_ios_usbmuxd_status');
+  } catch (e) {
+    return { available: false, platform: 'unknown', warning: String(e) };
+  }
+}
+
+export async function listIosMusicApps(mountPoint: string): Promise<IosMusicAppInfo[]> {
+  if (!isTauri()) return [];
+  const { invoke } = await import('@tauri-apps/api/core');
+  return await invoke<IosMusicAppInfo[]>('list_ios_music_apps', { mountPoint });
+}
+
+export async function listIosAppContents(mountPoint: string, bundleId: string): Promise<DeviceTrackItem[]> {
+  if (!isTauri()) return [];
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<DeviceTrackItem[]>('list_ios_app_contents', { mountPoint, bundleId });
+  } catch (e) {
+    console.warn('list_ios_app_contents failed:', e);
     return [];
   }
 }

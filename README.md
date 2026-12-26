@@ -82,9 +82,10 @@ Powered by **Tauri v2** (Rust + React 19), ClassiTunes is **local-first** with z
 ClassiTunes includes a dedicated **Device Manager** modeled after classic desktop jukebox synchronizers, complete with a segmented capacity meter (*Audio*, *Other*, *Free*, and *Pending Sync*).
 
 - **Supported Device Types:**
-  - **Apple iPods:** Support for classic click-wheel and screenless iPods (Classic, Mini, Nano, Video, Shuffle). Parses and writes native binary `iTunesDB` with checksum hashes (`Hash58`/`Hash72`).
+  - **Apple iPods:** Full support for click-wheel and screenless iPods (1G–5.5G Video/Photo, Mini 1G–2G, Nano 1G–4G, Shuffle 1G–2G, Classic 6G/6.5G/7G, and any Rockbox iPod). Writes binary `iTunesDB` (`mhsd` 1/2/3 + individual multi-playlist `mhyp` + `Hash58` signing with automatic `SysInfo` / XML / USB FireWire GUID detection), `iTunesSD`, and streamed RGB565 `ArtworkDB` + `.ithmb` (both 5G `F1024`/`F1031` and Classic 6G/7G Cover Flow `F1061`/`F1055`/`F1060`).
   - **Generic MP3 Players & DAPs:** Sony Walkman, SanDisk Sansa, FiiO, Shanling, Astell&Kern, Cowon, Rockbox, and generic USB mass storage drives.
-  - **Android Devices (MTP):** Direct MTP communication on Windows (WPD COM) and GVFS/KIO/jmtpfs mounts on Linux for syncing to internal storage or SD cards.
+  - **Android Devices (MTP):** Native Win32 COM (`IFileOperation`) MTP transfers on Windows (with metadata/artwork update detection & `.m3u8` playlists) and GVFS/KIO/jmtpfs mounts on Linux.
+  - **Apple iPhone / iPad (via `idevice` App File Sharing):** Pure-Rust `usbmuxd` + `HouseArrest` + `AFC` integration to sync music directly over USB into File-Sharing-enabled iOS music players (**VLC for Mobile**, **foobar2000 mobile**, **Flacbox**, **Evermusic**, **Doppler**, and **Documents by Readdle**).
 - **Smart Incremental Differential Sync:**
   - **No Duplicate Songs:** Tracks are matched by path and identity `(artist, title)` to prevent duplicate copies.
   - **Zero-Waste Re-use:** Matching tracks already on the device are skipped with 0 bytes transferred.
@@ -112,14 +113,14 @@ ClassiTunes includes a dedicated **Device Manager** modeled after classic deskto
 
 ## Device & OS Compatibility
 
-| Host Operating System | USB Mass Storage (MSC) | iPod `iTunesDB` | Android (MTP) | Audio Subsystem | Menu & Window Integration |
-| :--- | :---: | :---: | :---: | :--- | :--- |
-| **Windows 10 / 11** | ✅ (`GetLogicalDriveStringsW`, `IOCTL_STORAGE_QUERY`) | ✅ (FAT32) | ✅ (Native Shell WPD COM) | WASAPI / DirectSound | Single-plane menu bar + Taskbar media buttons |
-| **macOS 12+ (Intel & Apple Silicon)** | ✅ (Mounted `/Volumes`) | ✅ (FAT32 & HFS+) | ⚠️ (Requires OS MTP mount) | CoreAudio | Native macOS Finder menu bar & traffic lights |
-| **Linux (Ubuntu, Fedora, Arch, Zorin, etc.)** | ✅ (`udisks2`, `/media`, `/run/media`) | ✅ (FAT32) | ✅ (GVFS / KIO / `jmtpfs`) | PipeWire / PulseAudio / ALSA | Auto-detected Global Menu or single-plane bar |
+| Host Operating System | USB Mass Storage (MSC) | Classic iPod `iTunesDB` | Android (MTP) | iPhone / iPad (`idevice` Apps) | Audio Subsystem |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **Windows 10 / 11** | ✅ (`GetLogicalDriveStringsW`, `IOCTL_STORAGE_QUERY`) | ✅ (FAT32 + `Hash58`) | ✅ (Native Win32 COM `IFileOperation`) | ✅ (Requires Apple Devices / iTunes `usbmuxd`) | WASAPI / DirectSound |
+| **macOS 12+ (Intel & Apple Silicon)** | ✅ (Mounted `/Volumes`) | ✅ (FAT32 & HFS+ + `Hash58`) | ⚠️ (Requires OS MTP mount) | ✅ (Built-in `usbmuxd`) | CoreAudio |
+| **Linux (Ubuntu, Fedora, Arch, Zorin, etc.)** | ✅ (`udisks2`, `/media`, `/run/media`) | ✅ (FAT32 + `Hash58`) | ✅ (GVFS / KIO / `jmtpfs`) | ✅ (`usbmuxd` service) | PipeWire / PulseAudio / ALSA |
 
 > [!NOTE]
-> **iPhones & Modern iOS Devices:** iOS enforces strict sandbox encryption and proprietary MobileDevice pairing (`usbmuxd`) on its internal music database (`MediaLibrary.sqlite`). ClassiTunes focuses on open, standards-compliant digital audio players (iPods, Walkmans, DAPs, USB drives, Android) and does not support direct sync to locked-down iPhones.
+> **iPhones & iPads:** Apple locks its built-in Music app (`MediaLibrary.sqlite`) behind the proprietary `AirTrafficControl` (ATC) protocol. ClassiTunes instead uses pure-Rust **`idevice`** (`usbmuxd` + `HouseArrest` + `AFC`) to sync music directly into compatible third-party iOS music apps (**VLC for Mobile**, **foobar2000 mobile**, **Flacbox**, **Evermusic**, **Doppler**, **Documents**). On Windows, Apple's free **Apple Devices** app (Microsoft Store) or iTunes is required for the `usbmuxd` USB driver—ClassiTunes displays a clear warning if it is missing.
 
 > [!NOTE]
 > **Linux Wayland & Mini Player:** Under native Wayland sessions, compositors restrict client-initiated window positioning and Always-on-Top pinning. ClassiTunes automatically detects Wayland and disables the Mini Player pin button cleanly; full floating pin behavior is available under X11/XWayland.
@@ -225,9 +226,10 @@ ClassiTunes/
     ├── src/
     │   ├── lib.rs                # Tauri entry point, native menus, Wayland/Global Menu detection, IPC commands
     │   ├── db.rs                 # Crash-safe binary snapshot (bincode) & append-only mutation journal + thumbnails
-    │   ├── audio_engine.rs       # Symphonia + CPAL playback, 10-band EQ DSP, FFT, crossfade, device auto-switch
-    │   ├── mp3_device.rs         # USB mass storage, Windows MTP (WPD COM), Linux MTP (GVFS/KIO/jmtpfs), diff sync
-    │   ├── itunes_db.rs          # iPod iTunesDB binary parser & serializer with Hash58/Hash72
+    │   ├── audio_engine.rs       # Symphonia + CPAL background decoder thread, 10-band EQ DSP, FFT, crossfade, device auto-switch
+    │   ├── mp3_device.rs         # USB mass storage, Windows MTP (Win32 COM IFileOperation), Linux MTP (GVFS/KIO/jmtpfs), diff sync
+    │   ├── ios_device.rs         # Pure-Rust `idevice` (usbmuxd + HouseArrest + AFC) iOS music-app File Sharing sync
+    │   ├── itunes_db.rs          # Classic iPod iTunesDB (mhsd 1/2/3, multi-playlist, Hash58), iTunesSD & streamed ArtworkDB
     │   ├── transcoder.rs         # Multi-threaded audio transcoding, resampling & mono downmix
     │   └── windows_taskbar.rs    # Windows Taskbar thumbnail media controls
     └── Cargo.toml                # Rust dependencies and release LTO optimizations

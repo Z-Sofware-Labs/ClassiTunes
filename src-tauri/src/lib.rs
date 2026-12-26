@@ -3,6 +3,7 @@ use serde::Deserialize;
 pub mod audio_engine;
 pub mod db;
 pub mod itunes_db;
+pub mod ios_device;
 pub mod mp3_device;
 pub mod transcoder;
 #[cfg(target_os = "windows")]
@@ -2309,9 +2310,20 @@ fn update_taskbar_thumbnail_toolbar(is_playing: bool) {
 
 #[tauri::command]
 async fn list_connected_devices() -> Vec<mp3_device::Mp3Device> {
-    tauri::async_runtime::spawn_blocking(mp3_device::list_connected_devices_native)
+    let mut devices = tauri::async_runtime::spawn_blocking(mp3_device::list_connected_devices_native)
         .await
-        .unwrap_or_default()
+        .unwrap_or_default();
+
+    // Merge USB-connected iOS devices discovered via `idevice` (usbmuxd).
+    // When `idevice` detects an iPhone/iPad, prefer it over any read-only WPD/MTP DCIM entry
+    // so the user gets full App File Sharing sync; if `usbmuxd` is missing on Windows, the WPD
+    // entry remains visible so the UI can display the Apple Devices / usbmuxd driver warning.
+    let ios_devices = ios_device::list_ios_devices_idevice().await;
+    if !ios_devices.is_empty() {
+        devices.retain(|d| d.category != mp3_device::DeviceCategory::Iphone);
+        devices.extend(ios_devices);
+    }
+    devices
 }
 
 #[tauri::command]
@@ -2319,6 +2331,14 @@ async fn sync_tracks_to_device(
     app: tauri::AppHandle,
     payload: mp3_device::DeviceSyncPayload,
 ) -> Result<mp3_device::DeviceSyncResult, String> {
+    if ios_device::is_ios_mount(&payload.mount_point) || payload.ios_app_bundle_id.is_some() {
+        let bundle_id = payload
+            .ios_app_bundle_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Select a compatible iOS music app (e.g. VLC or foobar2000) before syncing.".to_string())?;
+        return ios_device::sync_tracks_to_ios_app(app, payload, bundle_id).await;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         mp3_device::sync_tracks_to_device_impl(&app, payload)
     })
@@ -2348,6 +2368,9 @@ async fn list_device_contents(mount_point: String) -> Vec<mp3_device::DeviceTrac
 
 #[tauri::command]
 async fn delete_device_file(file_path: String) -> Result<bool, String> {
+    if ios_device::is_ios_mount(&file_path) {
+        return ios_device::delete_ios_app_file(file_path).await;
+    }
     tauri::async_runtime::spawn_blocking(move || mp3_device::delete_device_file_native(&file_path))
         .await
         .map_err(|e| format!("Device delete task failed: {e}"))?
@@ -3452,6 +3475,10 @@ pub fn run() {
             list_connected_devices,
             sync_tracks_to_device,
             cancel_device_sync,
+            ios_device::check_ios_usbmuxd_status,
+            ios_device::list_ios_music_apps,
+            ios_device::list_ios_app_contents,
+            ios_device::delete_ios_app_file,
             eject_device,
             list_device_contents,
             delete_device_file,

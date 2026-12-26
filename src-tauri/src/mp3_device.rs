@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
 
-static SYNC_ABORT_REQUESTED: AtomicBool = AtomicBool::new(false);
+pub(crate) static SYNC_ABORT_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SYNC_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 /// RAII Guard that asserts OS power state to prevent computer from sleeping during sync
@@ -1181,12 +1181,167 @@ exit 0
 }
 
 #[cfg(target_os = "windows")]
+fn copy_staged_file_to_mtp_native(
+    dev_name: &str,
+    storage_name: &str,
+    rel_music_path: &Path,
+    local_staged_file: &Path,
+) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+        FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_SILENT,
+    };
+
+    let target_file_name = rel_music_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "Missing target filename for MTP transfer".to_string())?;
+
+    let rel_parent = rel_music_path
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Music".to_string());
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let pc_item: IShellItem = SHCreateItemFromParsingName(
+            w!("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+            None,
+        )
+        .map_err(|e| format!("Failed to open This PC shell folder: {e}"))?;
+
+        let dev_trimmed = dev_name.trim();
+        let dev_item = find_child_shell_item(&pc_item, |_, disp, _| {
+            disp.eq_ignore_ascii_case(dev_trimmed)
+        })
+        .ok_or_else(|| format!("MTP device not found in Windows Shell: {dev_trimmed}"))?;
+
+        let stor_trimmed = storage_name.trim();
+        let stor_item = find_child_shell_item(&dev_item, |_, disp, _| {
+            disp.eq_ignore_ascii_case(stor_trimmed)
+        })
+        .or_else(|| find_child_shell_item(&dev_item, |_, _, _| true))
+        .ok_or_else(|| {
+            format!("Phone storage is locked or inaccessible. Unlock your device and enable File Transfer: {stor_trimmed}")
+        })?;
+
+        // Walk/create parent directory hierarchy natively via IFileOperation::NewItem
+        let mut curr_folder = stor_item;
+        for seg in rel_parent
+            .split(['\\', '/'])
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            let existing = find_child_shell_item(&curr_folder, |_, disp, parsing| {
+                disp.eq_ignore_ascii_case(seg)
+                    || parsing.map_or(false, |p| p.eq_ignore_ascii_case(seg))
+            });
+
+            if let Some(next_folder) = existing {
+                curr_folder = next_folder;
+            } else {
+                let seg_wide: Vec<u16> = std::ffi::OsStr::new(seg)
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let mk_op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)
+                    .map_err(|e| format!("CoCreateInstance(FileOperation/mkdir) failed: {e}"))?;
+                mk_op
+                    .SetOperationFlags(FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_NOCONFIRMMKDIR)
+                    .map_err(|e| format!("SetOperationFlags(mkdir) failed: {e}"))?;
+                mk_op
+                    .NewItem(
+                        &curr_folder,
+                        FILE_ATTRIBUTE_DIRECTORY.0,
+                        PCWSTR(seg_wide.as_ptr()),
+                        None,
+                        None,
+                    )
+                    .map_err(|e| format!("NewItem('{seg}') failed: {e}"))?;
+                mk_op
+                    .PerformOperations()
+                    .map_err(|e| format!("PerformOperations(mkdir '{seg}') failed: {e}"))?;
+
+                let mut created_folder = None;
+                for _ in 0..12 {
+                    if let Some(found) = find_child_shell_item(&curr_folder, |_, disp, parsing| {
+                        disp.eq_ignore_ascii_case(seg)
+                            || parsing.map_or(false, |p| p.eq_ignore_ascii_case(seg))
+                    }) {
+                        created_folder = Some(found);
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                curr_folder = created_folder
+                    .ok_or_else(|| format!("Failed to locate newly created MTP folder '{seg}'"))?;
+            }
+        }
+
+        // Delete any pre-existing file with the same name silently so CopyItem overwrites cleanly
+        let leaf_no_ext = target_file_name
+            .rfind('.')
+            .map(|idx| &target_file_name[..idx])
+            .unwrap_or(target_file_name);
+        if let Some(existing_file) = find_child_shell_item(&curr_folder, |_, disp, parsing| {
+            disp.eq_ignore_ascii_case(target_file_name)
+                || disp.eq_ignore_ascii_case(leaf_no_ext)
+                || parsing.map_or(false, |p| {
+                    p.eq_ignore_ascii_case(target_file_name) || p.eq_ignore_ascii_case(leaf_no_ext)
+                })
+        }) {
+            let _ = delete_mtp_shell_item_silently(&existing_file);
+        }
+
+        let src_wide: Vec<u16> = local_staged_file
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let src_item: IShellItem = SHCreateItemFromParsingName(PCWSTR(src_wide.as_ptr()), None)
+            .map_err(|e| format!("SHCreateItemFromParsingName(src) failed: {e}"))?;
+
+        let target_wide: Vec<u16> = std::ffi::OsStr::new(target_file_name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let copy_op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)
+            .map_err(|e| format!("CoCreateInstance(FileOperation/copy) failed: {e}"))?;
+        copy_op
+            .SetOperationFlags(FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_NOCONFIRMMKDIR)
+            .map_err(|e| format!("SetOperationFlags(copy) failed: {e}"))?;
+        copy_op
+            .CopyItem(&src_item, &curr_folder, PCWSTR(target_wide.as_ptr()), None)
+            .map_err(|e| format!("CopyItem failed: {e}"))?;
+        copy_op
+            .PerformOperations()
+            .map_err(|e| format!("PerformOperations(copy) failed: {e}"))?;
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
 fn copy_staged_file_to_mtp(
     dev_name: &str,
     storage_name: &str,
     rel_music_path: &Path,
     local_staged_file: &Path,
 ) -> Result<(), String> {
+    // Primary fast path: Native Win32 COM IFileOperation (zero powershell.exe spawns,
+    // zero extra temp filename copy, 100% silent).
+    if copy_staged_file_to_mtp_native(dev_name, storage_name, rel_music_path, local_staged_file).is_ok() {
+        return Ok(());
+    }
+
+    // Fallback for quirky OEM MTP drivers that reject IFileOperation::CopyItem directly
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
@@ -1310,10 +1465,13 @@ fn sync_tracks_to_mtp_device(
 
     let mut tracks_synced = 0;
     let mut tracks_skipped = 0;
-    let tracks_updated = 0;
+    let mut tracks_updated = 0;
     let mut tracks_deleted = 0;
     let mut total_bytes_transferred = 0u64;
     let mut errors = Vec::new();
+    let mut synced_relative_paths: Vec<PathBuf> = Vec::new();
+    let mut persistent_cache = load_persistent_mtp_meta_cache();
+    let mut persistent_cache_dirty = false;
 
     let total_tracks = payload.tracks.len();
     let naming_tmpl = payload
@@ -1431,8 +1589,45 @@ fn sync_tracks_to_mtp_device(
         src_size: u64,
         rel_path_for_list: PathBuf,
         skip: bool,
+        is_update: bool,
         staged_file: Option<PathBuf>,
         stage_error: Option<String>,
+    }
+
+    fn mtp_item_needs_metadata_update(
+        existing: &DeviceTrackItem,
+        enriched: &SyncTrackItem,
+        src_size: u64,
+        should_transcode: bool,
+    ) -> bool {
+        // When not transcoding, any file size change indicates edited tags or embedded artwork
+        if !should_transcode && src_size > 0 && existing.size_bytes > 0 && existing.size_bytes != src_size {
+            return true;
+        }
+        let str_differs = |a: Option<&str>, b: Option<&str>| -> bool {
+            match (a.map(|s| s.trim()), b.map(|s| s.trim())) {
+                (Some(x), Some(y)) if !x.is_empty() && !y.is_empty() => !x.eq_ignore_ascii_case(y),
+                _ => false,
+            }
+        };
+        if str_differs(existing.title.as_deref(), enriched.title.as_deref())
+            || str_differs(existing.artist.as_deref(), enriched.artist.as_deref())
+            || str_differs(existing.album.as_deref(), enriched.album.as_deref())
+            || str_differs(existing.genre.as_deref(), enriched.genre.as_deref())
+        {
+            return true;
+        }
+        if let (Some(ey), Some(ny)) = (existing.year, enriched.year) {
+            if ey > 0 && ny > 0 && ey != ny {
+                return true;
+            }
+        }
+        if let (Some(et), Some(nt)) = (existing.track_number, enriched.track_number) {
+            if et > 0 && nt > 0 && et != nt {
+                return true;
+            }
+        }
+        false
     }
 
     let mut current_progress_index = 0usize;
@@ -1530,24 +1725,26 @@ fn sync_tracks_to_mtp_device(
                     }
                 });
 
+                let mut is_update = false;
                 if let Some(existing_item) = existing_target {
                     if existing_item.size_bytes > 0 {
-                        let already_valid = if !should_transcode {
-                            existing_item.size_bytes == src_size || existing_item.size_bytes > 1024
-                        } else {
-                            existing_item.size_bytes > 1024
-                        };
+                        let already_valid = existing_item.size_bytes > 1024;
                         if already_valid {
-                            return Ok(PreparedMtpItem {
-                                enriched_track,
-                                track_title,
-                                ext,
-                                src_size,
-                                rel_path_for_list,
-                                skip: true,
-                                staged_file: None,
-                                stage_error: None,
-                            });
+                            if mtp_item_needs_metadata_update(existing_item, &enriched_track, src_size, should_transcode) {
+                                is_update = true;
+                            } else {
+                                return Ok(PreparedMtpItem {
+                                    enriched_track,
+                                    track_title,
+                                    ext,
+                                    src_size,
+                                    rel_path_for_list,
+                                    skip: true,
+                                    is_update: false,
+                                    staged_file: None,
+                                    stage_error: None,
+                                });
+                            }
                         }
                     }
                 }
@@ -1567,6 +1764,7 @@ fn sync_tracks_to_mtp_device(
                                 src_size,
                                 rel_path_for_list,
                                 skip: false,
+                                is_update,
                                 staged_file: Some(src_path.to_path_buf()),
                                 stage_error: None,
                             });
@@ -1616,6 +1814,7 @@ fn sync_tracks_to_mtp_device(
                     src_size,
                     rel_path_for_list,
                     skip: false,
+                    is_update,
                     staged_file: Some(temp_file),
                     stage_error,
                 })
@@ -1691,11 +1890,17 @@ fn sync_tracks_to_mtp_device(
                 let is_temp_staged = staged_path.starts_with(&stage_dir);
                 match copy_staged_file_to_mtp(&dev_name, &storage_name, &item.rel_path_for_list, staged_path) {
                     Ok(()) => {
-                        tracks_synced += 1;
+                        if item.is_update {
+                            tracks_updated += 1;
+                            // Clear any stale local playback cache copy for this updated track
+                            let _ = fs::remove_file(mtp_local_cached_audio_path(&full_mtp_path, 0));
+                            if let Some(existing_it) = existing_by_rel_key.get(&rel_key_lookup) {
+                                let _ = fs::remove_file(mtp_local_cached_audio_path(&full_mtp_path, existing_it.size_bytes));
+                            }
+                        } else {
+                            tracks_synced += 1;
+                        }
                         total_bytes_transferred += item_size;
-                        // Cache local playable copy for instant playback & ID3 metadata
-                        let _ = fs::copy(staged_path, mtp_local_cached_audio_path(&full_mtp_path, item_size));
-                        let _ = fs::copy(staged_path, mtp_local_cached_audio_path(&full_mtp_path, 0));
                     }
                     Err(e) => {
                         errors.push(format!("Failed to write {} to {}: {e}", item.track_title, dev_name));
@@ -1721,6 +1926,8 @@ fn sync_tracks_to_mtp_device(
                     let _ = fs::remove_file(staged_path);
                 }
             }
+
+            synced_relative_paths.push(item.rel_path_for_list.clone());
 
             let synced_item = DeviceTrackItem {
                 file_name: item
@@ -1751,9 +1958,8 @@ fn sync_tracks_to_mtp_device(
             if let Ok(mut guard) = device_track_cache().lock() {
                 guard.insert((full_mtp_path.clone(), item_size), synced_item.clone());
             }
-            let mut persistent_cache = load_persistent_mtp_meta_cache();
             persistent_cache.insert(mtp_cache_key_str(&full_mtp_path, item_size), synced_item.clone());
-            save_persistent_mtp_meta_cache(&persistent_cache);
+            persistent_cache_dirty = true;
 
             let _ = app.emit(
                 "device-sync-progress",
@@ -1767,6 +1973,30 @@ fn sync_tracks_to_mtp_device(
                     synced_track: Some(synced_item),
                 },
             );
+        }
+    }
+
+    if persistent_cache_dirty {
+        save_persistent_mtp_meta_cache(&persistent_cache);
+    }
+
+    // Export .m3u8 playlist to Playlists/ on MTP device using Android-compatible relative paths
+    if payload.sync_playlists && !synced_relative_paths.is_empty() && !SYNC_ABORT_REQUESTED.load(Ordering::SeqCst) {
+        let playlist_name = payload
+            .playlist_name
+            .as_deref()
+            .unwrap_or("ClassiTunes Playlist");
+        let safe_pl_name = sanitize_fat_filename(playlist_name);
+        let temp_pl_path = stage_dir.join(format!("{safe_pl_name}.m3u8"));
+        let mut content = String::from("#EXTM3U\n");
+        for rel in &synced_relative_paths {
+            let rel_unix = rel.to_string_lossy().replace('\\', "/");
+            content.push_str(&format!("../{rel_unix}\n"));
+        }
+        if fs::write(&temp_pl_path, content).is_ok() {
+            let rel_pl_path = PathBuf::from("Playlists").join(format!("{safe_pl_name}.m3u8"));
+            let _ = copy_staged_file_to_mtp(&dev_name, &storage_name, &rel_pl_path, &temp_pl_path);
+            let _ = fs::remove_file(&temp_pl_path);
         }
     }
 
@@ -1865,6 +2095,13 @@ pub struct SyncTrackItem {
     pub bitrate: Option<u32>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPlaylistGroup {
+    pub name: String,
+    pub track_identities: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSyncPayload {
@@ -1873,6 +2110,8 @@ pub struct DeviceSyncPayload {
     pub naming_template: Option<String>,
     pub sync_playlists: bool,
     pub playlist_name: Option<String>,
+    #[serde(default)]
+    pub playlists: Option<Vec<SyncPlaylistGroup>>,
     pub transcode_enabled: Option<bool>,
     pub transcode_format: Option<String>,
     pub transcode_bitrate: Option<u32>,
@@ -1881,6 +2120,8 @@ pub struct DeviceSyncPayload {
     pub scale_artwork_500: Option<bool>,
     #[serde(default)]
     pub mirror_sync: Option<bool>,
+    #[serde(default)]
+    pub ios_app_bundle_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3067,7 +3308,7 @@ pub fn delete_device_file_native(file_path: &str) -> Result<bool, String> {
     let mut ancestor = p.parent();
     while let Some(parent) = ancestor {
         if parent.join("iPod_Control").exists() {
-            let _ = crate::itunes_db::rebuild_ipod_db_from_device(parent, None);
+            let _ = crate::itunes_db::rebuild_ipod_db_from_device(parent, None, &[]);
             break;
         }
         ancestor = parent.parent();
@@ -4212,9 +4453,34 @@ pub fn sync_tracks_to_device_impl(
     }
 
     // If target device is an iPod, regenerate the Apple iTunesDB and iTunesSD binary databases
-    // so all songs immediately populate the Click Wheel / Apple OS Music library!
+    // so all songs and playlists immediately populate the Click Wheel / Apple OS Music library!
     if is_ipod || mount_dir.join("iPod_Control").exists() {
-        let _ = crate::itunes_db::rebuild_ipod_db_from_device(mount_dir, payload.playlist_name.as_deref());
+        let ipod_playlists: Vec<crate::itunes_db::IpodPlaylistSpec> = if payload.sync_playlists {
+            payload
+                .playlists
+                .as_ref()
+                .map(|groups| {
+                    groups
+                        .iter()
+                        .map(|g| crate::itunes_db::IpodPlaylistSpec {
+                            name: g.name.clone(),
+                            track_identities: g.track_identities.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let _ = crate::itunes_db::rebuild_ipod_db_from_device(
+            mount_dir,
+            if payload.sync_playlists {
+                payload.playlist_name.as_deref()
+            } else {
+                None
+            },
+            &ipod_playlists,
+        );
     }
 
     let _ = app.emit(

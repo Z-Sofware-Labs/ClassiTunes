@@ -8,7 +8,8 @@ import {
 import { 
   Mp3Device, DeviceSyncPayload, DeviceSyncResult, SyncProgressEvent, 
   DeviceTrackItem, syncTracksToDevice, cancelDeviceSync, ejectDevice, listDeviceContents, deleteDeviceFile, deleteTauriFile,
-  resolveNativeCoverUrlSync, isTauri
+  resolveNativeCoverUrlSync, isTauri, checkIosUsbmuxdStatus, listIosMusicApps, listIosAppContents,
+  IosUsbmuxdStatus, IosMusicAppInfo
 } from '../utils/tauriWindow';
 import { Track, Playlist } from '../types';
 import { audioEngine } from '../services/audioEngine';
@@ -194,11 +195,70 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
     } catch (e) {}
   }, [device.mountPoint]);
 
+  // iOS (idevice) state: usbmuxd availability + installed File-Sharing music apps
+  const isIosDevice = device.category === 'iphone';
+  const [iosUsbmuxdStatus, setIosUsbmuxdStatus] = useState<IosUsbmuxdStatus | null>(null);
+  const [iosMusicApps, setIosMusicApps] = useState<IosMusicAppInfo[]>([]);
+  const [selectedIosAppId, setSelectedIosAppId] = useState<string>('');
+  const [iosAppsError, setIosAppsError] = useState<string | null>(null);
+  const [isLoadingIosApps, setIsLoadingIosApps] = useState<boolean>(false);
+
+  const refreshIosInfo = async () => {
+    if (!isIosDevice) return;
+    setIsLoadingIosApps(true);
+    setIosAppsError(null);
+    try {
+      const status = await checkIosUsbmuxdStatus();
+      setIosUsbmuxdStatus(status);
+      if (status.available) {
+        const apps = await listIosMusicApps(device.mountPoint);
+        setIosMusicApps(apps);
+        const savedApp = localStorage.getItem(`classitunes_ios_app_${device.mountPoint}`);
+        if (savedApp && apps.some(a => a.bundleId === savedApp)) {
+          setSelectedIosAppId(savedApp);
+        } else if (apps.length > 0) {
+          setSelectedIosAppId(apps[0].bundleId);
+        } else {
+          setSelectedIosAppId('');
+        }
+      } else {
+        setIosMusicApps([]);
+        setSelectedIosAppId('');
+      }
+    } catch (err: any) {
+      setIosAppsError(err?.message || String(err));
+      setIosMusicApps([]);
+      setSelectedIosAppId('');
+    } finally {
+      setIsLoadingIosApps(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isIosDevice) {
+      void refreshIosInfo();
+    } else {
+      setIosUsbmuxdStatus(null);
+      setIosMusicApps([]);
+      setSelectedIosAppId('');
+      setIosAppsError(null);
+    }
+  }, [device.mountPoint, isIosDevice]);
+
   const fetchContents = async (showSpinner = true) => {
     if (showSpinner) setIsLoadingContents(true);
     try {
-      const items = await listDeviceContents(device.mountPoint);
-      setDeviceContents(items);
+      if (isIosDevice) {
+        if (selectedIosAppId) {
+          const items = await listIosAppContents(device.mountPoint, selectedIosAppId);
+          setDeviceContents(items);
+        } else {
+          setDeviceContents([]);
+        }
+      } else {
+        const items = await listDeviceContents(device.mountPoint);
+        setDeviceContents(items);
+      }
     } catch (err) {
       console.warn('Failed to load device contents:', err);
     } finally {
@@ -208,7 +268,7 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
 
   useEffect(() => {
     fetchContents();
-  }, [device.mountPoint]);
+  }, [device.mountPoint, selectedIosAppId]);
 
   const handleTemplateChange = (val: string) => {
     setNamingTemplate(val);
@@ -489,7 +549,20 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
     };
   }, [device.mountPoint, device.name]);
 
+  const isIosSyncBlocked = isIosDevice && (!iosUsbmuxdStatus?.available || !selectedIosAppId);
+
   const handleStartSync = async () => {
+    if (isIosDevice && !iosUsbmuxdStatus?.available) {
+      setErrorMessage(
+        iosUsbmuxdStatus?.warning ||
+          'Apple Mobile Device Support (usbmuxd) is required to sync to iPhone/iPad over USB.'
+      );
+      return;
+    }
+    if (isIosDevice && !selectedIosAppId) {
+      setErrorMessage('Install and select a compatible iOS music app (such as VLC for Mobile or foobar2000 mobile) before syncing.');
+      return;
+    }
     if (syncMode === 'playlists' && selectedPlaylistIds.length === 0) {
       setErrorMessage('Please select at least one playlist below to sync.');
       return;
@@ -568,12 +641,43 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
       })
     );
 
+    // Build per-playlist track identity lists so iPods receive individual Click Wheel playlists
+    const syncedPlaylistGroups: Array<{ name: string; trackIdentities: string[] }> = [];
+    if (syncPlaylists && syncMode === 'playlists' && selectedPlaylistIds.length > 0) {
+      const trackById = new Map<string, Track>();
+      for (const t of tracksToSync) trackById.set(t.id, t);
+
+      const seenPlIds = new Set<string>();
+      const collectPlaylistGroup = (pl: Playlist) => {
+        if (seenPlIds.has(pl.id)) return;
+        seenPlIds.add(pl.id);
+        if (pl.isFolder) {
+          playlists.filter(c => c.parentId === pl.id).forEach(collectPlaylistGroup);
+          return;
+        }
+        const memberTracks: Track[] = pl.isSmart
+          ? evaluateSmartPlaylist(pl, tracks).filter(t => trackById.has(t.id))
+          : (pl.trackIds || []).map(id => trackById.get(id)).filter((t): t is Track => Boolean(t));
+        if (memberTracks.length > 0) {
+          const identities = memberTracks.map(
+            t => `${(t.artist || 'Unknown Artist').trim().toLowerCase()}|${(t.title || '').trim().toLowerCase()}`
+          );
+          syncedPlaylistGroups.push({ name: pl.name, trackIdentities: identities });
+        }
+      };
+
+      playlists
+        .filter(p => selectedPlaylistIds.includes(p.id))
+        .forEach(collectPlaylistGroup);
+    }
+
     const payload: DeviceSyncPayload = {
       mountPoint: device.mountPoint,
       tracks: preparedTracks,
       namingTemplate,
       syncPlaylists,
       playlistName: syncMode === 'playlists' ? 'Synced Playlists' : 'Library',
+      playlists: syncedPlaylistGroups.length > 0 ? syncedPlaylistGroups : undefined,
       transcodeEnabled,
       transcodeFormat,
       transcodeBitrate,
@@ -581,6 +685,7 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
       transcodeDownsample44k,
       scaleArtwork500,
       mirrorSync: true,
+      iosAppBundleId: isIosDevice ? selectedIosAppId : undefined,
     };
 
     try {
@@ -994,10 +1099,105 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
               </div>
             </div>
 
+            {/* iOS (idevice) Driver Warning & Target App Selector */}
+            {isIosDevice && (
+              <div className="space-y-3">
+                {iosUsbmuxdStatus && !iosUsbmuxdStatus.available && (
+                  <div className={`p-4 rounded-xl border flex items-start gap-3 ${
+                    isLight
+                      ? 'bg-amber-50 border-amber-300 text-amber-950'
+                      : 'bg-amber-950/30 border-amber-500/40 text-amber-200'
+                  }`}>
+                    <AlertCircle className={`w-5 h-5 shrink-0 mt-0.5 ${isLight ? 'text-amber-600' : 'text-amber-400'}`} />
+                    <div className="space-y-1 text-xs flex-1">
+                      <div className="font-bold">
+                        {iosUsbmuxdStatus.platform === 'windows'
+                          ? 'Apple Mobile Device Support Required on Windows'
+                          : 'iOS USB Service (usbmuxd) Not Running'}
+                      </div>
+                      <p className={`leading-relaxed ${isLight ? 'text-amber-900/90' : 'text-amber-200/85'}`}>
+                        {iosUsbmuxdStatus.warning}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void refreshIosInfo()}
+                        className={`mt-1.5 px-2.5 py-1 rounded text-[11px] font-semibold border transition-colors ${
+                          isLight
+                            ? 'bg-white border-amber-300 text-amber-900 hover:bg-amber-100'
+                            : 'bg-amber-900/40 border-amber-500/40 text-amber-100 hover:bg-amber-900/60'
+                        }`}
+                      >
+                        Retry Connection
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {iosUsbmuxdStatus?.available && (
+                  <div className={`p-4 rounded-xl border space-y-2.5 ${
+                    isLight ? 'bg-indigo-50/70 border-indigo-200 text-indigo-950' : 'bg-indigo-950/25 border-indigo-500/30 text-indigo-100'
+                  }`}>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 text-xs font-bold">
+                        <Smartphone className="w-4 h-4 text-indigo-500" />
+                        <span>iOS Target Music App (idevice File Sharing)</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void refreshIosInfo()}
+                        disabled={isLoadingIosApps}
+                        className={`text-[11px] font-medium hover:underline flex items-center gap-1 ${isLight ? 'text-indigo-700' : 'text-indigo-300'}`}
+                      >
+                        <RefreshCw className={`w-3 h-3 ${isLoadingIosApps ? 'animate-spin' : ''}`} />
+                        <span>Refresh Apps</span>
+                      </button>
+                    </div>
+
+                    {iosAppsError ? (
+                      <p className="text-xs text-red-400">{iosAppsError}</p>
+                    ) : iosMusicApps.length > 0 ? (
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                        <select
+                          value={selectedIosAppId}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSelectedIosAppId(val);
+                            try {
+                              localStorage.setItem(`classitunes_ios_app_${device.mountPoint}`, val);
+                            } catch {}
+                          }}
+                          className={`px-3 py-1.5 rounded-md border text-xs font-semibold outline-none ${
+                            isLight
+                              ? 'bg-white border-indigo-300 text-gray-900'
+                              : 'bg-[#181a1d] border-indigo-500/40 text-gray-100'
+                          }`}
+                        >
+                          {iosMusicApps.map(app => (
+                            <option key={app.bundleId} value={app.bundleId}>
+                              {app.name} ({app.bundleId})
+                            </option>
+                          ))}
+                        </select>
+                        <span className={`text-[11px] ${isLight ? 'text-indigo-800/80' : 'text-indigo-200/80'}`}>
+                          Songs sync directly into this app&apos;s <code>/Documents/Music</code> folder over USB.
+                        </span>
+                      </div>
+                    ) : (
+                      <p className={`text-xs leading-relaxed ${isLight ? 'text-indigo-900/85' : 'text-indigo-200/85'}`}>
+                        {isLoadingIosApps
+                          ? 'Scanning installed iOS music apps...'
+                          : 'No compatible File-Sharing music player detected. Install VLC for Mobile, foobar2000 mobile, Flacbox, Evermusic, or Doppler from the App Store (and ensure your device is unlocked & trusted) to sync music directly over USB.'}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Inset Panel 1: Music Sync Options (iTunes Style) */}
             <div className={`p-5 rounded-xl border shadow-sm space-y-4 ${
               isLight ? 'bg-white border-[#d3d7de]' : 'bg-[#25282d] border-white/10'
-            }`}>
+            } ${isIosSyncBlocked ? 'opacity-50 pointer-events-none select-none' : ''}`}>
               <div className="border-b pb-2 flex items-center justify-between">
                 <h2 className="text-sm font-bold text-current tracking-tight flex items-center gap-2">
                   <Music className="w-4 h-4 text-blue-500" />
@@ -1450,15 +1650,23 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
         {/* Right: Aqua / Metal Sync Action Button */}
         <button
           onClick={isSyncing ? handleStopSync : handleStartSync}
-          disabled={!isSyncing && (isStopping || (syncMode === 'all' && tracksToSync.length === 0))}
+          disabled={isIosSyncBlocked || (!isSyncing && (isStopping || (syncMode === 'all' && tracksToSync.length === 0)))}
           className={`px-6 py-1.5 rounded-md font-bold text-xs transition-all shadow-md flex items-center gap-2 border active:scale-95 shrink-0 ${
             isSyncing
               ? 'bg-gradient-to-b from-red-500 via-red-600 to-red-700 hover:from-red-600 hover:to-red-800 text-white border-red-800 shadow-red-500/20'
-              : (!isSyncing && (isStopping || (syncMode === 'all' && tracksToSync.length === 0)))
+              : (isIosSyncBlocked || (!isSyncing && (isStopping || (syncMode === 'all' && tracksToSync.length === 0))))
               ? 'opacity-50 cursor-not-allowed bg-gray-500 text-white border-gray-600'
               : 'bg-gradient-to-b from-blue-500 via-blue-600 to-blue-700 hover:from-blue-400 hover:to-blue-600 text-white border-blue-800 shadow-blue-500/20'
           }`}
-          title={isSyncing ? 'Stop current transfer' : 'Synchronize music to device'}
+          title={
+            isIosSyncBlocked
+              ? (!iosUsbmuxdStatus?.available
+                  ? 'Apple Mobile Device Support (usbmuxd) is required on Windows'
+                  : 'Install and select a compatible iOS music app (e.g. VLC or foobar2000) to sync')
+              : isSyncing
+                ? 'Stop current transfer'
+                : 'Synchronize music to device'
+          }
         >
           {isSyncing ? (
             <>
