@@ -1263,17 +1263,32 @@ pub async fn lookup_cd_metadata(
             }
         }
 
-        // Best-effort Cover Art Archive fetch for the first release (scaled & cached via db::cache_artwork_bytes)
+        // Best-effort Cover Art Archive + automatic Apple iTunes cover & genre enrichment
+        // for the top release match (scaled to 600x600 JPEG & cached via db::cache_artwork_bytes).
         let mut cover_url = None;
-        if releases.is_empty() && !mbid.is_empty() {
-            let art_url = format!("https://coverartarchive.org/release/{mbid}/front-500");
-            if let Ok(art_resp) = client.get(&art_url).send().await {
-                if art_resp.status().is_success() {
-                    if let Ok(bytes) = art_resp.bytes().await {
-                        if !bytes.is_empty() {
-                            cover_url = compress_and_cache_cd_cover(&bytes);
+        let mut genre: Option<String> = None;
+        if releases.is_empty() {
+            if !mbid.is_empty() {
+                let art_url = format!("https://coverartarchive.org/release/{mbid}/front-500");
+                if let Ok(art_resp) = client.get(&art_url).send().await {
+                    if art_resp.status().is_success() {
+                        if let Ok(bytes) = art_resp.bytes().await {
+                            if !bytes.is_empty() {
+                                cover_url = compress_and_cache_cd_cover(&bytes);
+                            }
                         }
                     }
+                }
+            }
+
+            if cover_url.is_none() || genre.is_none() {
+                let (itunes_cover, itunes_genre) =
+                    lookup_itunes_cover_and_genre(&client, &artist, &title, cover_url.is_none()).await;
+                if cover_url.is_none() {
+                    cover_url = itunes_cover;
+                }
+                if genre.is_none() {
+                    genre = itunes_genre;
                 }
             }
         }
@@ -1283,13 +1298,109 @@ pub async fn lookup_cd_metadata(
             title,
             artist,
             year,
-            genre: None,
+            genre,
             cover_url,
             tracks: parsed_tracks,
         });
     }
 
     Ok(releases)
+}
+
+/// Best-effort Apple iTunes Search API enrichment for Genre and 600x600 album art
+/// after MusicBrainz identifies the CD's Artist + Album Title.
+async fn lookup_itunes_cover_and_genre(
+    client: &reqwest::Client,
+    artist: &str,
+    title: &str,
+    need_cover: bool,
+) -> (Option<String>, Option<String>) {
+    let artist_clean = artist.trim();
+    let title_clean = title.trim();
+    if title_clean.is_empty() || title_clean.eq_ignore_ascii_case("Unknown Album") {
+        return (None, None);
+    }
+
+    let query = if artist_clean.is_empty()
+        || artist_clean.eq_ignore_ascii_case("Unknown Artist")
+        || artist_clean.eq_ignore_ascii_case("Various Artists")
+    {
+        title_clean.to_string()
+    } else {
+        format!("{artist_clean} {title_clean}")
+    };
+
+    let encoded = url_encode_query(&query);
+    let url = format!("https://itunes.apple.com/search?term={encoded}&media=music&entity=album&limit=5");
+    let Ok(resp) = client.get(&url).send().await else {
+        return (None, None);
+    };
+    if !resp.status().is_success() {
+        return (None, None);
+    }
+    let Ok(text) = resp.text().await else {
+        return (None, None);
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return (None, None);
+    };
+    let Some(results) = json.get("results").and_then(|v| v.as_array()) else {
+        return (None, None);
+    };
+
+    let title_lc = title_clean.to_lowercase();
+    let artist_lc = artist_clean.to_lowercase();
+    let best = results
+        .iter()
+        .find(|item| {
+            let cname = item
+                .get("collectionName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let aname = item
+                .get("artistName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            (cname.contains(&title_lc) || title_lc.contains(&cname))
+                && (artist_lc.is_empty()
+                    || artist_lc == "various artists"
+                    || aname.contains(&artist_lc)
+                    || artist_lc.contains(&aname))
+        })
+        .or_else(|| results.first());
+
+    let Some(item) = best else {
+        return (None, None);
+    };
+
+    let genre = item
+        .get("primaryGenreName")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut cover = None;
+    if need_cover {
+        if let Some(remote) = item
+            .get("artworkUrl100")
+            .and_then(|v| v.as_str())
+            .map(|u| u.replace("100x100bb", "600x600bb"))
+        {
+            if let Ok(art_resp) = client.get(&remote).send().await {
+                if art_resp.status().is_success() {
+                    if let Ok(bytes) = art_resp.bytes().await {
+                        if !bytes.is_empty() {
+                            cover = compress_and_cache_cd_cover(&bytes);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (cover, genre)
 }
 
 fn extract_artist_credit(val: Option<&serde_json::Value>) -> Option<String> {

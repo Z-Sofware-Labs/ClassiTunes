@@ -533,9 +533,10 @@ export default function App() {
             active: true,
             current: p.currentIndex,
             total: Math.max(1, p.totalTracks),
+            percent: p.isComplete ? 100 : p.trackPercent,
             title: p.isComplete
               ? `CD rip complete (${p.totalTracks} tracks)`
-              : `Ripping ${p.trackTitle} (${p.phase} ${p.trackPercent}%)`,
+              : `${p.trackTitle} (${p.phase})`,
             deviceName: 'Audio CD',
             isComplete: p.isComplete,
           });

@@ -1267,33 +1267,23 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
           )}
         </div>
 
-        {/* Center: Live Ripping Progress or Compact Status Pill */}
+        {/* Center: Compact Ripping State Indicator (On-going / Successful / Failed) */}
         <div className="flex-1 min-w-0 flex items-center justify-center px-2">
-          {isRipping && ripProgress ? (
+          {isRipping ? (
             <div
-              className={`w-full max-w-md px-3 py-1 rounded-md border flex items-center gap-2.5 text-[11px] ${
+              className={`px-2.5 py-1 rounded-md border flex items-center gap-1.5 text-[11px] font-medium ${
                 isLight
-                  ? 'bg-blue-50/90 border-blue-200 text-blue-900'
+                  ? 'bg-blue-50/90 border-blue-200 text-blue-800'
                   : 'bg-cyan-950/35 border-cyan-900/60 text-cyan-200'
               }`}
             >
               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              <span className="truncate font-medium">
-                {ripProgress.currentIndex}/{ripProgress.totalTracks}: {ripProgress.trackTitle}
-              </span>
-              <div className={`w-24 shrink-0 h-1.5 rounded-full overflow-hidden ${isLight ? 'bg-blue-200' : 'bg-[#2a2a2e]'}`}>
-                <div
-                  className={`h-full transition-all duration-150 ${isLight ? 'bg-blue-600' : 'bg-cyan-500'}`}
-                  style={{ width: `${Math.min(100, Math.max(2, ripProgress.trackPercent))}%` }}
-                />
-              </div>
-              <span className="font-mono shrink-0 text-[10px] capitalize">
-                {ripProgress.phase} {ripProgress.trackPercent}%
-              </span>
+              <span>Ripping on-going</span>
             </div>
           ) : ripMessage ? (
             <div
-              className={`max-w-lg px-2.5 py-1 rounded-md border flex items-center gap-1.5 text-[11px] truncate ${
+              title={ripMessage.text}
+              className={`max-w-lg px-2.5 py-1 rounded-md border flex items-center gap-1.5 text-[11px] font-medium truncate ${
                 ripMessage.type === 'success'
                   ? isLight
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
@@ -1312,7 +1302,13 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
               ) : (
                 <AlertCircle className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span className="truncate">{ripMessage.text}</span>
+              <span className="truncate">
+                {ripMessage.type === 'success'
+                  ? 'Ripping successful'
+                  : ripMessage.type === 'error'
+                  ? 'Ripping failed'
+                  : 'Ripping cancelled'}
+              </span>
               <button
                 type="button"
                 onClick={() => setRipMessage(null)}

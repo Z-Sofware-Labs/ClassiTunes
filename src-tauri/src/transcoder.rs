@@ -166,13 +166,14 @@ fn windows_mf_transcode(
         return Err("OGG Vorbis encoding on Windows requires FFmpeg on PATH. Install FFmpeg and try again.".to_string());
     }
 
-    // Windows Media Foundation's built-in AAC encoder strictly caps stereo bitrate at 192 kbps
-    // (128k / 160k / 192k); higher values cause PrepareStreamTranscodeAsync to reject the profile.
+    // Windows Media Foundation supports up to 256 kbps stereo AAC (on Windows 10/11) and 320 kbps MP3.
+    // For older Windows builds where MF AAC rejects >192 kbps, the script falls back to 192 kbps if CanTranscode is false.
     let target_bps = if options.format == TranscodeTargetFormat::Aac {
-        options.bitrate_kbps.min(192) * 1000
+        options.bitrate_kbps.min(256) * 1000
     } else {
         options.bitrate_kbps.min(320) * 1000
     };
+    let flac_44k_16bit = options.format == TranscodeTargetFormat::Flac && options.downsample_44k;
     let src_str = src.to_string_lossy().to_string();
     let dest_str = dest.to_string_lossy().to_string();
 
@@ -194,7 +195,12 @@ $p = if ('{ext}' -eq 'm4a') {{
 }} else {{
     [Windows.Media.MediaProperties.MediaEncodingProfile]::CreateMp3([Windows.Media.MediaProperties.AudioEncodingQuality]::High)
 }}
-if ('{ext}' -ne 'flac') {{
+if ('{ext}' -eq 'flac') {{
+    if ({flac_44k}) {{
+        $p.Audio.SampleRate = 44100
+        $p.Audio.BitsPerSample = 16
+    }}
+}} else {{
     $p.Audio.Bitrate = {bps}
 }}
 
@@ -220,6 +226,14 @@ $task = $asTaskOp.MakeGenericMethod([Windows.Media.Transcoding.PrepareTranscodeR
 $task.Wait()
 $res = $task.Result
 
+if (-not $res.CanTranscode -and '{ext}' -eq 'm4a' -and {bps} -gt 192000) {{
+    $p.Audio.Bitrate = 192000
+    $prepOp = $t.PrepareStreamTranscodeAsync($src, $dest, $p)
+    $task = $asTaskOp.MakeGenericMethod([Windows.Media.Transcoding.PrepareTranscodeResult]).Invoke($null, @($prepOp))
+    $task.Wait()
+    $res = $task.Result
+}}
+
 if ($res.CanTranscode) {{
     $transOp = $res.TranscodeAsync()
     $taskAction = $asTaskProg.MakeGenericMethod([double]).Invoke($null, @($transOp))
@@ -238,7 +252,8 @@ $srcFile.Close()
 $destFile.Close()
 "#,
         ext = options.format.extension(),
-        bps = target_bps
+        bps = target_bps,
+        flac_44k = if flac_44k_16bit { "$true" } else { "$false" }
     );
 
     let output = std::process::Command::new("powershell")

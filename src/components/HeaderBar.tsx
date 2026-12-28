@@ -14,6 +14,7 @@ export interface DeviceSyncProgressInfo {
   active: boolean;
   current: number;
   total: number;
+  percent?: number;
   title: string;
   deviceName?: string;
   isComplete?: boolean;
@@ -653,7 +654,12 @@ const HeaderBarComponent: React.FC<HeaderBarProps> = ({
                         {(() => {
                           const currentVal = deviceSyncProgress?.active ? deviceSyncProgress.current : (importProgress?.current || 0);
                           const totalVal = deviceSyncProgress?.active ? deviceSyncProgress.total : (importProgress?.total || 0);
-                          const pct = totalVal > 0 ? (currentVal / totalVal) * 100 : 5;
+                          const pct =
+                            deviceSyncProgress?.active && typeof deviceSyncProgress.percent === 'number'
+                              ? deviceSyncProgress.percent
+                              : totalVal > 0
+                              ? (currentVal / totalVal) * 100
+                              : 5;
                           return (
                             <div
                               className="h-full bg-gradient-to-r from-blue-600 via-blue-500 to-indigo-500 rounded-full transition-all duration-200 relative overflow-hidden"
@@ -668,6 +674,9 @@ const HeaderBarComponent: React.FC<HeaderBarProps> = ({
                         isLight ? 'text-blue-700' : 'text-blue-400'
                       }`}>
                         {(() => {
+                          if (deviceSyncProgress?.active && typeof deviceSyncProgress.percent === 'number') {
+                            return `${Math.round(Math.min(100, Math.max(0, deviceSyncProgress.percent)))}%`;
+                          }
                           const currentVal = deviceSyncProgress?.active ? deviceSyncProgress.current : (importProgress?.current || 0);
                           const totalVal = deviceSyncProgress?.active ? deviceSyncProgress.total : (importProgress?.total || 0);
                           return totalVal > 0 ? `${Math.round((currentVal / totalVal) * 100)}%` : '0%';
@@ -756,7 +765,12 @@ const HeaderBarComponent: React.FC<HeaderBarProps> = ({
                     {(() => {
                       const currentVal = deviceSyncProgress?.active ? deviceSyncProgress.current : (importProgress?.current || 0);
                       const totalVal = deviceSyncProgress?.active ? deviceSyncProgress.total : (importProgress?.total || 0);
-                      const pct = totalVal > 0 ? (currentVal / totalVal) * 100 : 5;
+                      const pct =
+                        deviceSyncProgress?.active && typeof deviceSyncProgress.percent === 'number'
+                          ? deviceSyncProgress.percent
+                          : totalVal > 0
+                          ? (currentVal / totalVal) * 100
+                          : 5;
                       return (
                         <div
                           className="h-full bg-gradient-to-r from-blue-600 via-blue-500 to-indigo-500 rounded-full transition-all duration-200 relative overflow-hidden"
@@ -772,6 +786,9 @@ const HeaderBarComponent: React.FC<HeaderBarProps> = ({
                     isLight ? 'text-blue-700' : 'text-blue-400'
                   }`}>
                     {(() => {
+                      if (deviceSyncProgress?.active && typeof deviceSyncProgress.percent === 'number') {
+                        return `${Math.round(Math.min(100, Math.max(0, deviceSyncProgress.percent)))}%`;
+                      }
                       const currentVal = deviceSyncProgress?.active ? deviceSyncProgress.current : (importProgress?.current || 0);
                       const totalVal = deviceSyncProgress?.active ? deviceSyncProgress.total : (importProgress?.total || 0);
                       return totalVal > 0 ? `${Math.round((currentVal / totalVal) * 100)}%` : '0%';
