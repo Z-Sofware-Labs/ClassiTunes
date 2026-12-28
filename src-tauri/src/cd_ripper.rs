@@ -1653,7 +1653,96 @@ pub async fn fetch_itunes_album_tracks(collection_id: u64) -> Result<CdLookupRel
     })
 }
 
+/// Strips leading track numbers (e.g. "01 - ", "02. ") and cleans underscores/extra whitespace
+/// so messy filenames or partial tags still match MusicBrainz and Apple iTunes.
+fn normalize_song_search_title(raw: &str) -> String {
+    let mut s = raw.trim().replace('_', " ");
+    // Strip leading digits followed by separator (e.g. "01 - Song", "1. Song", "03) Song")
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i > 0 && i <= 3 && i < bytes.len() {
+        let rest = s[i..].trim_start();
+        if let Some(after) = rest
+            .strip_prefix('-')
+            .or_else(|| rest.strip_prefix('.'))
+            .or_else(|| rest.strip_prefix(')'))
+        {
+            let trimmed = after.trim();
+            if !trimmed.is_empty() {
+                s = trimmed.to_string();
+            }
+        }
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Strips parenthetical / bracketed suffixes like "(Remastered)" or "[Official Audio]".
+fn strip_bracketed_suffixes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut depth_paren = 0usize;
+    let mut depth_brack = 0usize;
+    for ch in s.chars() {
+        match ch {
+            '(' => depth_paren += 1,
+            ')' => depth_paren = depth_paren.saturating_sub(1),
+            '[' => depth_brack += 1,
+            ']' => depth_brack = depth_brack.saturating_sub(1),
+            _ if depth_paren == 0 && depth_brack == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Escapes/strips Lucene special characters so unquoted partial-match queries never fail to parse.
+fn sanitize_lucene_tokens(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .map(|c| match c {
+            '+' | '-' | '&' | '|' | '!' | '(' | ')' | '{' | '}' | '[' | ']' | '^' | '"' | '~'
+            | '*' | '?' | ':' | '\\' | '/' => ' ',
+            _ => c,
+        })
+        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Computes a partial token overlap score between `query` and `candidate` (case-insensitive).
+fn token_overlap_score(query: &str, candidate: &str) -> usize {
+    let q_lc = query.to_lowercase();
+    let c_lc = candidate.to_lowercase();
+    if q_lc.is_empty() || c_lc.is_empty() {
+        return 0;
+    }
+    let mut score = 0usize;
+    if c_lc == q_lc {
+        score += 10;
+    } else if c_lc.contains(&q_lc) || q_lc.contains(&c_lc) {
+        score += 6;
+    }
+    let q_tokens: Vec<&str> = q_lc
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() >= 2)
+        .collect();
+    let c_tokens: Vec<&str> = c_lc
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() >= 2)
+        .collect();
+    for qt in &q_tokens {
+        if c_tokens.iter().any(|ct| ct == qt) {
+            score += 3;
+        } else if c_tokens.iter().any(|ct| ct.contains(qt) || qt.contains(ct)) {
+            score += 1;
+        }
+    }
+    score
+}
+
 /// Looks up metadata + 600x600 album art for a single song from MusicBrainz, Apple iTunes, or both.
+/// Supports partial / fuzzy matches on both MusicBrainz and Apple iTunes.
 /// `source` may be `"both"`, `"musicbrainz"`, or `"itunes"`.
 #[tauri::command]
 pub async fn lookup_song_metadata(
@@ -1662,14 +1751,32 @@ pub async fn lookup_song_metadata(
     album: Option<String>,
     source: String,
 ) -> Result<Option<SongMetadataMatch>, String> {
-    let title_clean = title.trim();
-    if title_clean.is_empty() {
+    let raw_title = normalize_song_search_title(&title);
+    if raw_title.is_empty() {
         return Ok(None);
     }
-    let artist_clean = artist
+    let mut title_owned = raw_title.clone();
+    let mut artist_owned = artist
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("Unknown Artist"));
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("Unknown Artist"))
+        .map(|s| s.to_string());
+
+    // If artist is missing and title looks like "Artist - Song Title", split it for better matching
+    if artist_owned.is_none() {
+        if let Some((left, right)) = raw_title.split_once(" - ") {
+            let l = left.trim();
+            let r = right.trim();
+            if !l.is_empty() && !r.is_empty() {
+                artist_owned = Some(l.to_string());
+                title_owned = r.to_string();
+            }
+        }
+    }
+
+    let title_clean = title_owned.as_str();
+    let title_base = strip_bracketed_suffixes(title_clean);
+    let artist_clean = artist_owned.as_deref();
     let album_clean = album
         .as_deref()
         .map(str::trim)
@@ -1681,7 +1788,7 @@ pub async fn lookup_song_metadata(
 
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
-        .user_agent("ClassiTunes/2.5.7 (https://github.com/Z-Sofware-Labs/ClassiTunes)")
+        .user_agent("ClassiTunes/2.5.8 (https://github.com/Z-Sofware-Labs/ClassiTunes)")
         .timeout(std::time::Duration::from_secs(14))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -1690,235 +1797,292 @@ pub async fn lookup_song_metadata(
     let use_mb = mode == "musicbrainz" || mode == "both";
     let use_itunes = mode == "itunes" || mode == "both";
 
-    // 1. Optional MusicBrainz recording search
+    // 1. Optional MusicBrainz recording search (unquoted partial token matching + relaxed fallback)
     let mut mb_match: Option<SongMetadataMatch> = None;
     let mut mb_release_id: Option<String> = None;
     if use_mb {
-        let mut lucene = format!("recording:\"{}\"", title_clean.replace('"', ""));
-        if let Some(a) = artist_clean {
-            lucene.push_str(&format!(" AND artist:\"{}\"", a.replace('"', "")));
-        }
-        if let Some(alb) = album_clean {
-            lucene.push_str(&format!(" AND release:\"{}\"", alb.replace('"', "")));
-        }
-        let encoded = url_encode_query(&lucene);
-        let mb_url = format!("https://musicbrainz.org/ws/2/recording/?query={encoded}&fmt=json&limit=5");
+        let t_tok = sanitize_lucene_tokens(if !title_base.is_empty() { &title_base } else { title_clean });
+        let a_tok = artist_clean.map(sanitize_lucene_tokens).filter(|s| !s.is_empty());
 
-        let mut mb_resp = None;
-        for attempt in 0..3u64 {
-            if let Ok(r) = client.get(&mb_url).send().await {
-                let code = r.status().as_u16();
-                if (code == 503 || code == 429) && attempt < 2 {
-                    tokio::time::sleep(std::time::Duration::from_millis(1200 + attempt * 900)).await;
-                    continue;
-                }
-                mb_resp = Some(r);
-                break;
+        let mut mb_queries: Vec<String> = Vec::new();
+        if let Some(ref a) = a_tok {
+            if !t_tok.is_empty() {
+                // Unquoted partial token match on recording + artist
+                mb_queries.push(format!("recording:({t_tok}) AND artist:({a})"));
+            }
+        }
+        if !t_tok.is_empty() {
+            // Relaxed partial match on recording title (plus optional artist as boost/fallback)
+            if let Some(ref a) = a_tok {
+                mb_queries.push(format!("recording:({t_tok}) OR (recording:({t_tok}) AND artist:({a}))"));
             } else {
-                break;
+                mb_queries.push(format!("recording:({t_tok})"));
             }
         }
 
-        if let Some(resp) = mb_resp {
-            if resp.status().is_success() {
-                if let Ok(text) = resp.text().await {
-                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
-                        if let Some(rec) = json
-                            .get("recordings")
-                            .and_then(|v| v.as_array())
-                            .and_then(|arr| arr.first())
-                        {
-                            let m_title = rec
-                                .get("title")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or(title_clean)
-                                .to_string();
-                            let m_artist = extract_artist_credit(rec.get("artist-credit"))
-                                .or_else(|| artist_clean.map(|s| s.to_string()))
-                                .unwrap_or_else(|| "Unknown Artist".to_string());
-                            let first_rel = rec
-                                .get("releases")
-                                .and_then(|v| v.as_array())
-                                .and_then(|arr| {
-                                    // Prefer an Official album release if available
-                                    arr.iter()
-                                        .find(|r| {
-                                            r.get("status").and_then(|v| v.as_str()) == Some("Official")
-                                        })
-                                        .or_else(|| arr.first())
-                                });
-                            let m_album = first_rel
-                                .and_then(|r| r.get("title"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or(album_clean.unwrap_or("Unknown Album"))
-                                .to_string();
-                            let m_year = first_rel
-                                .and_then(|r| r.get("date"))
-                                .and_then(|v| v.as_str())
-                                .and_then(|d| d.get(0..4))
-                                .and_then(|y| y.parse::<i32>().ok());
-                            let m_track_num = first_rel
-                                .and_then(|r| r.get("media"))
-                                .and_then(|m| m.as_array())
-                                .and_then(|arr| arr.first())
-                                .and_then(|med| med.get("track"))
-                                .and_then(|t| t.as_array())
-                                .and_then(|arr| arr.first())
-                                .and_then(|trk| {
-                                    trk.get("number")
-                                        .and_then(|v| v.as_str())
-                                        .and_then(|s| s.parse::<i32>().ok())
-                                });
-                            let m_track_total = first_rel
-                                .and_then(|r| r.get("media"))
-                                .and_then(|m| m.as_array())
-                                .and_then(|arr| arr.first())
-                                .and_then(|med| med.get("track-count"))
-                                .and_then(|v| v.as_i64())
-                                .map(|n| n as i32);
-                            let m_genre = rec
-                                .get("tags")
-                                .and_then(|v| v.as_array())
-                                .and_then(|arr| {
-                                    arr.iter()
-                                        .max_by_key(|t| t.get("count").and_then(|v| v.as_i64()).unwrap_or(0))
-                                })
-                                .and_then(|t| t.get("name"))
-                                .and_then(|v| v.as_str())
-                                .map(|s| {
-                                    // Title-case genre tag
-                                    s.split_whitespace()
-                                        .map(|w| {
-                                            let mut ch = w.chars();
-                                            match ch.next() {
-                                                None => String::new(),
-                                                Some(f) => f.to_uppercase().collect::<String>() + ch.as_str(),
-                                            }
-                                        })
-                                        .collect::<Vec<_>>()
-                                        .join(" ")
-                                });
-                            mb_release_id = first_rel
-                                .and_then(|r| r.get("id"))
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string());
+        let mut recordings: Vec<serde_json::Value> = Vec::new();
+        for (q_idx, lucene) in mb_queries.iter().enumerate() {
+            if q_idx > 0 {
+                // Respect MusicBrainz 1 req/sec rate limit on fallback query
+                tokio::time::sleep(std::time::Duration::from_millis(1050)).await;
+            }
+            let encoded = url_encode_query(lucene);
+            let mb_url = format!("https://musicbrainz.org/ws/2/recording/?query={encoded}&fmt=json&limit=8");
 
-                            mb_match = Some(SongMetadataMatch {
-                                source: "MusicBrainz".to_string(),
-                                title: m_title,
-                                artist: m_artist.clone(),
-                                album: m_album,
-                                album_artist: Some(m_artist),
-                                genre: m_genre,
-                                year: m_year,
-                                track_number: m_track_num,
-                                track_total: m_track_total,
-                                disc_number: Some(1),
-                                cover_url: None,
-                            });
-                        }
+            let mut mb_resp = None;
+            for attempt in 0..3u64 {
+                if let Ok(r) = client.get(&mb_url).send().await {
+                    let code = r.status().as_u16();
+                    if (code == 503 || code == 429) && attempt < 2 {
+                        tokio::time::sleep(std::time::Duration::from_millis(1200 + attempt * 900)).await;
+                        continue;
                     }
+                    mb_resp = Some(r);
+                    break;
+                } else {
+                    break;
                 }
             }
-        }
-    }
 
-    // 2. Optional Apple iTunes song search
-    let mut itunes_match: Option<(SongMetadataMatch, Option<String>)> = None;
-    if use_itunes {
-        let mut query_parts: Vec<&str> = Vec::new();
-        if let Some(a) = artist_clean {
-            query_parts.push(a);
-        }
-        query_parts.push(title_clean);
-        if artist_clean.is_none() {
-            if let Some(alb) = album_clean {
-                query_parts.push(alb);
-            }
-        }
-        let encoded = url_encode_query(&query_parts.join(" "));
-        let url = format!("https://itunes.apple.com/search?term={encoded}&media=music&entity=song&limit=6");
-
-        if let Ok(resp) = client.get(&url).send().await {
-            if resp.status().is_success() {
-                if let Ok(text) = resp.text().await {
-                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
-                        if let Some(results) = json.get("results").and_then(|v| v.as_array()) {
-                            let t_lc = title_clean.to_lowercase();
-                            let a_lc = artist_clean.map(|s| s.to_lowercase());
-                            let best = results
-                                .iter()
-                                .find(|item| {
-                                    let tn = item.get("trackName").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
-                                    let an = item.get("artistName").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
-                                    let title_ok = tn.contains(&t_lc) || t_lc.contains(&tn);
-                                    let artist_ok = match &a_lc {
-                                        Some(a) => an.contains(a) || a.contains(&an),
-                                        None => true,
-                                    };
-                                    title_ok && artist_ok
-                                })
-                                .or_else(|| results.first());
-
-                            if let Some(item) = best {
-                                let i_title = item
-                                    .get("trackName")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(title_clean)
-                                    .to_string();
-                                let i_artist = item
-                                    .get("artistName")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(artist_clean.unwrap_or("Unknown Artist"))
-                                    .to_string();
-                                let i_album = item
-                                    .get("collectionName")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(album_clean.unwrap_or("Unknown Album"))
-                                    .to_string();
-                                let i_album_artist = item
-                                    .get("collectionArtistName")
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| s.to_string())
-                                    .or_else(|| Some(i_artist.clone()));
-                                let i_genre = item
-                                    .get("primaryGenreName")
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| s.to_string());
-                                let i_year = item
-                                    .get("releaseDate")
-                                    .and_then(|v| v.as_str())
-                                    .and_then(|d| d.get(0..4))
-                                    .and_then(|y| y.parse::<i32>().ok());
-                                let i_track_num = item.get("trackNumber").and_then(|v| v.as_i64()).map(|n| n as i32);
-                                let i_track_total = item.get("trackCount").and_then(|v| v.as_i64()).map(|n| n as i32);
-                                let i_disc_num = item.get("discNumber").and_then(|v| v.as_i64()).map(|n| n as i32);
-                                let art_remote = item
-                                    .get("artworkUrl100")
-                                    .and_then(|v| v.as_str())
-                                    .map(|u| u.replace("100x100bb", "600x600bb"));
-
-                                itunes_match = Some((
-                                    SongMetadataMatch {
-                                        source: "Apple iTunes".to_string(),
-                                        title: i_title,
-                                        artist: i_artist,
-                                        album: i_album,
-                                        album_artist: i_album_artist,
-                                        genre: i_genre,
-                                        year: i_year,
-                                        track_number: i_track_num,
-                                        track_total: i_track_total,
-                                        disc_number: i_disc_num,
-                                        cover_url: None,
-                                    },
-                                    art_remote,
-                                ));
+            if let Some(resp) = mb_resp {
+                if resp.status().is_success() {
+                    if let Ok(text) = resp.text().await {
+                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+                            if let Some(arr) = json.get("recordings").and_then(|v| v.as_array()) {
+                                if !arr.is_empty() {
+                                    recordings = arr.clone();
+                                    break;
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+
+        // Pick best partial match across returned recordings
+        let best_rec = recordings.iter().max_by_key(|rec| {
+            let r_title = rec.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let r_artist = extract_artist_credit(rec.get("artist-credit")).unwrap_or_default();
+            let mb_score = rec.get("score").and_then(|v| v.as_u64()).unwrap_or(0) as usize / 20;
+            let mut s = mb_score + token_overlap_score(title_clean, r_title) * 2;
+            if let Some(a) = artist_clean {
+                s += token_overlap_score(a, &r_artist) * 2;
+            }
+            if let Some(alb) = album_clean {
+                if let Some(rels) = rec.get("releases").and_then(|v| v.as_array()) {
+                    let best_alb = rels
+                        .iter()
+                        .filter_map(|r| r.get("title").and_then(|v| v.as_str()))
+                        .map(|rt| token_overlap_score(alb, rt))
+                        .max()
+                        .unwrap_or(0);
+                    s += best_alb;
+                }
+            }
+            s
+        });
+
+        if let Some(rec) = best_rec {
+            let m_title = rec
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or(title_clean)
+                .to_string();
+            let m_artist = extract_artist_credit(rec.get("artist-credit"))
+                .or_else(|| artist_clean.map(|s| s.to_string()))
+                .unwrap_or_else(|| "Unknown Artist".to_string());
+            let first_rel = rec
+                .get("releases")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| {
+                    // Prefer an Official album release if available
+                    arr.iter()
+                        .find(|r| r.get("status").and_then(|v| v.as_str()) == Some("Official"))
+                        .or_else(|| arr.first())
+                });
+            let m_album = first_rel
+                .and_then(|r| r.get("title"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(album_clean.unwrap_or("Unknown Album"))
+                .to_string();
+            let m_year = first_rel
+                .and_then(|r| r.get("date"))
+                .and_then(|v| v.as_str())
+                .and_then(|d| d.get(0..4))
+                .and_then(|y| y.parse::<i32>().ok());
+            let m_track_num = first_rel
+                .and_then(|r| r.get("media"))
+                .and_then(|m| m.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|med| med.get("track"))
+                .and_then(|t| t.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|trk| {
+                    trk.get("number")
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| s.parse::<i32>().ok())
+                });
+            let m_track_total = first_rel
+                .and_then(|r| r.get("media"))
+                .and_then(|m| m.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|med| med.get("track-count"))
+                .and_then(|v| v.as_i64())
+                .map(|n| n as i32);
+            let m_genre = rec
+                .get("tags")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| {
+                    arr.iter()
+                        .max_by_key(|t| t.get("count").and_then(|v| v.as_i64()).unwrap_or(0))
+                })
+                .and_then(|t| t.get("name"))
+                .and_then(|v| v.as_str())
+                .map(|s| {
+                    // Title-case genre tag
+                    s.split_whitespace()
+                        .map(|w| {
+                            let mut ch = w.chars();
+                            match ch.next() {
+                                None => String::new(),
+                                Some(f) => f.to_uppercase().collect::<String>() + ch.as_str(),
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
+            mb_release_id = first_rel
+                .and_then(|r| r.get("id"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+
+            mb_match = Some(SongMetadataMatch {
+                source: "MusicBrainz".to_string(),
+                title: m_title,
+                artist: m_artist.clone(),
+                album: m_album,
+                album_artist: Some(m_artist),
+                genre: m_genre,
+                year: m_year,
+                track_number: m_track_num,
+                track_total: m_track_total,
+                disc_number: Some(1),
+                cover_url: None,
+            });
+        }
+    }
+
+    // 2. Optional Apple iTunes song search (with partial-match scoring + relaxed title fallback)
+    let mut itunes_match: Option<(SongMetadataMatch, Option<String>)> = None;
+    if use_itunes {
+        let mut itunes_queries: Vec<String> = Vec::new();
+        if let Some(a) = artist_clean {
+            itunes_queries.push(format!("{a} {title_clean}"));
+            if !title_base.is_empty() && title_base != title_clean {
+                itunes_queries.push(format!("{a} {title_base}"));
+            }
+        }
+        itunes_queries.push(title_clean.to_string());
+        if !title_base.is_empty() && title_base != title_clean {
+            itunes_queries.push(title_base.clone());
+        }
+
+        let mut results: Vec<serde_json::Value> = Vec::new();
+        for q in &itunes_queries {
+            let encoded = url_encode_query(q);
+            let url = format!("https://itunes.apple.com/search?term={encoded}&media=music&entity=song&limit=10");
+            if let Ok(resp) = client.get(&url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(text) = resp.text().await {
+                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+                            if let Some(arr) = json.get("results").and_then(|v| v.as_array()) {
+                                if !arr.is_empty() {
+                                    results = arr.clone();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Score all candidates by partial token overlap across title, artist, and album
+        let best = results
+            .iter()
+            .max_by_key(|item| {
+                let tn = item.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
+                let an = item.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
+                let cn = item.get("collectionName").and_then(|v| v.as_str()).unwrap_or("");
+                let mut score = token_overlap_score(title_clean, tn) * 2;
+                if !title_base.is_empty() {
+                    score = score.max(token_overlap_score(&title_base, tn) * 2);
+                }
+                if let Some(a) = artist_clean {
+                    score += token_overlap_score(a, an) * 2;
+                }
+                if let Some(alb) = album_clean {
+                    score += token_overlap_score(alb, cn);
+                }
+                score
+            })
+            .or_else(|| results.first());
+
+        if let Some(item) = best {
+            let i_title = item
+                .get("trackName")
+                .and_then(|v| v.as_str())
+                .unwrap_or(title_clean)
+                .to_string();
+            let i_artist = item
+                .get("artistName")
+                .and_then(|v| v.as_str())
+                .unwrap_or(artist_clean.unwrap_or("Unknown Artist"))
+                .to_string();
+            let i_album = item
+                .get("collectionName")
+                .and_then(|v| v.as_str())
+                .unwrap_or(album_clean.unwrap_or("Unknown Album"))
+                .to_string();
+            let i_album_artist = item
+                .get("collectionArtistName")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| Some(i_artist.clone()));
+            let i_genre = item
+                .get("primaryGenreName")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let i_year = item
+                .get("releaseDate")
+                .and_then(|v| v.as_str())
+                .and_then(|d| d.get(0..4))
+                .and_then(|y| y.parse::<i32>().ok());
+            let i_track_num = item.get("trackNumber").and_then(|v| v.as_i64()).map(|n| n as i32);
+            let i_track_total = item.get("trackCount").and_then(|v| v.as_i64()).map(|n| n as i32);
+            let i_disc_num = item.get("discNumber").and_then(|v| v.as_i64()).map(|n| n as i32);
+            let art_remote = item
+                .get("artworkUrl100")
+                .and_then(|v| v.as_str())
+                .map(|u| u.replace("100x100bb", "600x600bb"));
+
+            itunes_match = Some((
+                SongMetadataMatch {
+                    source: "Apple iTunes".to_string(),
+                    title: i_title,
+                    artist: i_artist,
+                    album: i_album,
+                    album_artist: i_album_artist,
+                    genre: i_genre,
+                    year: i_year,
+                    track_number: i_track_num,
+                    track_total: i_track_total,
+                    disc_number: i_disc_num,
+                    cover_url: None,
+                },
+                art_remote,
+            ));
         }
     }
 
@@ -2260,5 +2424,14 @@ mod tests {
         assert!(id1.ends_with('-'));
         // Deterministic on repeat
         assert_eq!(id1, compute_musicbrainz_disc_id(1, 1, 15000, &[0]));
+    }
+
+    #[test]
+    fn test_song_lookup_partial_match_helpers() {
+        assert_eq!(normalize_song_search_title("01 - Bohemian_Rhapsody"), "Bohemian Rhapsody");
+        assert_eq!(normalize_song_search_title("02. Hotel California"), "Hotel California");
+        assert_eq!(strip_bracketed_suffixes("Ang Huling El Bimbo (Remastered) [Official]"), "Ang Huling El Bimbo");
+        assert!(token_overlap_score("El Bimbo", "Ang Huling El Bimbo") > 0);
+        assert!(token_overlap_score("Eraserheads", "The Eraserheads") > token_overlap_score("Eraserheads", "Coldplay"));
     }
 }
