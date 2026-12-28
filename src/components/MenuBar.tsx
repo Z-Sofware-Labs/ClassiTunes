@@ -23,6 +23,10 @@ export interface MenuBarProps {
   onResetLibrary: () => void;
   canRevealSelectedTrack: boolean;
   onRevealSelectedTrack: () => void;
+  canLookupCdInfo?: boolean;
+  onLookupCdInfo?: () => void;
+  canBurnPlaylist?: boolean;
+  onBurnPlaylist?: () => void;
   canEjectDevice: boolean;
   onEjectDevice: () => void;
   onExitApp: () => void;
@@ -183,6 +187,18 @@ const MenuBarComponent: React.FC<MenuBarProps> = (props) => {
               : 'Show in File Explorer',
           disabled: !props.canRevealSelectedTrack,
           onClick: props.onRevealSelectedTrack,
+        },
+        {
+          type: 'action',
+          label: 'Burn Playlist to Disc…',
+          disabled: !props.canBurnPlaylist,
+          onClick: () => props.onBurnPlaylist?.(),
+        },
+        {
+          type: 'action',
+          label: 'Get CD Track Names',
+          disabled: !props.canLookupCdInfo,
+          onClick: () => props.onLookupCdInfo?.(),
         },
         {
           type: 'action',

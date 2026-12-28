@@ -1789,6 +1789,254 @@ export async function deleteDeviceFile(filePath: string): Promise<boolean> {
   }
 }
 
+// ============================================================================
+// Audio CD Playback & Ripping IPC Wrappers
+// ============================================================================
+
+export interface AudioCdTrack {
+  trackNumber: number;
+  startSector: number;
+  endSector: number;
+  durationSecs: number;
+  title: string;
+  artist: string;
+  aiffPath?: string | null;
+}
+
+export interface AudioCdDrive {
+  id: string;
+  drivePath: string;
+  label: string;
+  discId: string;
+  toc?: string;
+  totalDurationSecs: number;
+  tracks: AudioCdTrack[];
+}
+
+export interface CdLookupTrack {
+  trackNumber: number;
+  title: string;
+  artist: string;
+}
+
+export interface CdLookupRelease {
+  mbid: string;
+  title: string;
+  artist: string;
+  year?: number | null;
+  genre?: string | null;
+  coverUrl?: string | null;
+  tracks: CdLookupTrack[];
+}
+
+export interface ItunesAlbumResult {
+  collectionId: number;
+  title: string;
+  artist: string;
+  year?: number | null;
+  genre?: string | null;
+  trackCount: number;
+  artworkUrl?: string | null;
+}
+
+export interface CdRipTrackInput {
+  trackNumber: number;
+  startSector: number;
+  endSector: number;
+  title: string;
+  artist: string;
+  aiffPath?: string | null;
+}
+
+export interface CdRipPayload {
+  drivePath: string;
+  discId: string;
+  album: string;
+  albumArtist: string;
+  year?: number | null;
+  genre?: string | null;
+  coverUrl?: string | null;
+  destDir: string;
+  format: 'WAV' | 'FLAC' | 'MP3' | 'AAC' | 'OGG';
+  bitrateKbps: number;
+  ejectAfter: boolean;
+  tracks: CdRipTrackInput[];
+}
+
+export interface CdRipProgressEvent {
+  currentIndex: number;
+  totalTracks: number;
+  trackNumber: number;
+  trackTitle: string;
+  trackPercent: number;
+  phase: 'reading' | 'encoding' | 'tagging' | 'complete' | string;
+  isComplete: boolean;
+  rippedFilePath?: string | null;
+}
+
+export interface CdRipResult {
+  rippedFiles: string[];
+  errors: string[];
+  cancelled: boolean;
+}
+
+export async function listAudioCds(): Promise<AudioCdDrive[]> {
+  if (!isTauri()) return [];
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<AudioCdDrive[]>('list_audio_cds');
+  } catch (e) {
+    console.warn('list_audio_cds failed:', e);
+    return [];
+  }
+}
+
+export async function ejectAudioCd(drivePath: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<boolean>('eject_audio_cd', { drivePath });
+  } catch (e) {
+    console.error('eject_audio_cd failed:', e);
+    throw e;
+  }
+}
+
+export async function cancelCdRip(): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<boolean>('cancel_cd_rip');
+  } catch (e) {
+    console.warn('cancel_cd_rip failed:', e);
+    return false;
+  }
+}
+
+export async function prepareCdTrackForPlayback(
+  drivePath: string,
+  discId: string,
+  trackNumber: number,
+  startSector: number,
+  endSector: number,
+  aiffPath?: string | null,
+): Promise<string> {
+  if (!isTauri()) throw new Error('Audio CD playback is only available in the desktop app.');
+  const { invoke } = await import('@tauri-apps/api/core');
+  return await invoke<string>('prepare_cd_track_for_playback', {
+    drivePath,
+    discId,
+    trackNumber,
+    startSector,
+    endSector,
+    aiffPath: aiffPath ?? null,
+  });
+}
+
+export async function lookupCdMetadata(discId: string, toc?: string): Promise<CdLookupRelease[]> {
+  if (!isTauri()) return [];
+  const { invoke } = await import('@tauri-apps/api/core');
+  return await invoke<CdLookupRelease[]>('lookup_cd_metadata', { discId, toc: toc ?? null });
+}
+
+export async function searchItunesAlbums(query: string, trackCount?: number): Promise<ItunesAlbumResult[]> {
+  if (!isTauri()) return [];
+  const { invoke } = await import('@tauri-apps/api/core');
+  return await invoke<ItunesAlbumResult[]>('search_itunes_albums', {
+    query,
+    trackCount: trackCount ?? null,
+  });
+}
+
+export async function fetchItunesAlbumTracks(collectionId: number): Promise<CdLookupRelease> {
+  if (!isTauri()) throw new Error('iTunes lookup is only available in the desktop app.');
+  const { invoke } = await import('@tauri-apps/api/core');
+  return await invoke<CdLookupRelease>('fetch_itunes_album_tracks', { collectionId });
+}
+
+export async function ripAudioCd(payload: CdRipPayload): Promise<CdRipResult> {
+  if (!isTauri()) throw new Error('Audio CD ripping is only available in the desktop app.');
+  const { invoke } = await import('@tauri-apps/api/core');
+  return await invoke<CdRipResult>('rip_audio_cd', { payload });
+}
+
+// ============================================================================
+// Audio CD & MP3 CD Burning IPC Wrappers
+// ============================================================================
+
+export interface CdBurnerDrive {
+  id: string;
+  devicePath: string;
+  name: string;
+  mediaPresent: boolean;
+  mediaWritable: boolean;
+  mediaType: string;
+  freeMb: number;
+  maxAudioMinutes: number;
+}
+
+export interface CdBurnTrackInput {
+  filePath: string;
+  title: string;
+  artist: string;
+  durationSecs: number;
+}
+
+export interface CdBurnPayload {
+  burnerId: string;
+  devicePath: string;
+  discFormat: 'AUDIO_CD' | 'MP3_CD';
+  discTitle: string;
+  writeSpeed: number;
+  gapSeconds: number;
+  ejectAfter: boolean;
+  tracks: CdBurnTrackInput[];
+}
+
+export interface CdBurnProgressEvent {
+  phase: 'preparing' | 'burning' | 'finalizing' | 'complete' | 'error' | string;
+  currentIndex: number;
+  totalTracks: number;
+  currentTitle: string;
+  percent: number;
+  message: string;
+  isComplete: boolean;
+}
+
+export interface CdBurnResult {
+  success: boolean;
+  cancelled: boolean;
+  burnedTracks: number;
+  error?: string | null;
+}
+
+export async function listCdBurners(): Promise<CdBurnerDrive[]> {
+  if (!isTauri()) return [];
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<CdBurnerDrive[]>('list_cd_burners');
+  } catch (e) {
+    console.warn('list_cd_burners failed:', e);
+    return [];
+  }
+}
+
+export async function cancelCdBurn(): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<boolean>('cancel_cd_burn');
+  } catch {
+    return false;
+  }
+}
+
+export async function burnPlaylistToCd(payload: CdBurnPayload): Promise<CdBurnResult> {
+  if (!isTauri()) throw new Error('CD burning is only available in the desktop app.');
+  const { invoke } = await import('@tauri-apps/api/core');
+  return await invoke<CdBurnResult>('burn_playlist_to_cd', { payload });
+}
+
 
 
 

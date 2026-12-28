@@ -5,6 +5,8 @@ pub enum TranscodeTargetFormat {
     Mp3,
     Aac,
     Wav,
+    Flac,
+    Ogg,
 }
 
 impl TranscodeTargetFormat {
@@ -13,6 +15,8 @@ impl TranscodeTargetFormat {
             Self::Mp3 => "mp3",
             Self::Aac => "m4a",
             Self::Wav => "wav",
+            Self::Flac => "flac",
+            Self::Ogg => "ogg",
         }
     }
 
@@ -20,6 +24,8 @@ impl TranscodeTargetFormat {
         match s.to_uppercase().as_str() {
             "AAC" | "M4A" => Self::Aac,
             "WAV" => Self::Wav,
+            "FLAC" => Self::Flac,
+            "OGG" | "VORBIS" => Self::Ogg,
             _ => Self::Mp3,
         }
     }
@@ -129,9 +135,18 @@ fn windows_mf_transcode(
     // Fast path: if ffmpeg is available on PATH, use native C/ASM encoding without PowerShell startup overhead
     if has_windows_ffmpeg() {
         let mut cmd = std::process::Command::new("ffmpeg");
-        cmd.args(["-y", "-v", "error", "-i"])
-            .arg(src)
-            .args(["-vn", "-b:a", &format!("{}k", options.bitrate_kbps)]);
+        cmd.args(["-y", "-v", "error", "-i"]).arg(src).arg("-vn");
+        match options.format {
+            TranscodeTargetFormat::Flac => {
+                cmd.args(["-c:a", "flac"]);
+            }
+            TranscodeTargetFormat::Ogg => {
+                cmd.args(["-c:a", "libvorbis", "-b:a", &format!("{}k", options.bitrate_kbps)]);
+            }
+            _ => {
+                cmd.args(["-b:a", &format!("{}k", options.bitrate_kbps)]);
+            }
+        }
         if options.downsample_44k {
             cmd.args(["-ar", "44100"]);
         }
@@ -146,7 +161,18 @@ fn windows_mf_transcode(
         }
     }
 
-    let target_bps = options.bitrate_kbps * 1000;
+    // Windows Media Foundation does not ship a native Vorbis encoder.
+    if options.format == TranscodeTargetFormat::Ogg {
+        return Err("OGG Vorbis encoding on Windows requires FFmpeg on PATH. Install FFmpeg and try again.".to_string());
+    }
+
+    // Windows Media Foundation's built-in AAC encoder strictly caps stereo bitrate at 192 kbps
+    // (128k / 160k / 192k); higher values cause PrepareStreamTranscodeAsync to reject the profile.
+    let target_bps = if options.format == TranscodeTargetFormat::Aac {
+        options.bitrate_kbps.min(192) * 1000
+    } else {
+        options.bitrate_kbps.min(320) * 1000
+    };
     let src_str = src.to_string_lossy().to_string();
     let dest_str = dest.to_string_lossy().to_string();
 
@@ -163,10 +189,14 @@ Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $t = New-Object Windows.Media.Transcoding.MediaTranscoder
 $p = if ('{ext}' -eq 'm4a') {{
     [Windows.Media.MediaProperties.MediaEncodingProfile]::CreateM4a([Windows.Media.MediaProperties.AudioEncodingQuality]::High)
+}} elseif ('{ext}' -eq 'flac') {{
+    [Windows.Media.MediaProperties.MediaEncodingProfile]::CreateFlac([Windows.Media.MediaProperties.AudioEncodingQuality]::High)
 }} else {{
     [Windows.Media.MediaProperties.MediaEncodingProfile]::CreateMp3([Windows.Media.MediaProperties.AudioEncodingQuality]::High)
 }}
-$p.Audio.Bitrate = {bps}
+if ('{ext}' -ne 'flac') {{
+    $p.Audio.Bitrate = {bps}
+}}
 
 $srcFile = [System.IO.File]::OpenRead($srcPath)
 $destFile = [System.IO.File]::Create($destPath)
@@ -242,43 +272,63 @@ fn macos_transcode(
     dest: &Path,
     options: &TranscodeOptions,
 ) -> Result<(), String> {
-    let data_format = match options.format {
-        TranscodeTargetFormat::Aac => "aac ",
-        TranscodeTargetFormat::Mp3 => ".mp3",
-        TranscodeTargetFormat::Wav => "LEI16",
-    };
-    let file_format = match options.format {
-        TranscodeTargetFormat::Aac => "m4af",
-        TranscodeTargetFormat::Mp3 => "MPG3",
-        TranscodeTargetFormat::Wav => "WAVE",
-    };
+    // afconvert does not encode OGG Vorbis; jump straight to ffmpeg for OGG
+    if options.format != TranscodeTargetFormat::Ogg {
+        let data_format = match options.format {
+            TranscodeTargetFormat::Aac => "aac ",
+            TranscodeTargetFormat::Mp3 => ".mp3",
+            TranscodeTargetFormat::Flac => "flac",
+            TranscodeTargetFormat::Wav => "LEI16",
+            TranscodeTargetFormat::Ogg => unreachable!(),
+        };
+        let file_format = match options.format {
+            TranscodeTargetFormat::Aac => "m4af",
+            TranscodeTargetFormat::Mp3 => "MPG3",
+            TranscodeTargetFormat::Flac => "flac",
+            TranscodeTargetFormat::Wav => "WAVE",
+            TranscodeTargetFormat::Ogg => unreachable!(),
+        };
 
-    let bitrate_arg = format!("{}", options.bitrate_kbps * 1000);
+        let bitrate_arg = format!("{}", options.bitrate_kbps * 1000);
 
-    let mut cmd = std::process::Command::new("afconvert");
-    cmd.args(["-d", data_format, "-f", file_format, "-b", &bitrate_arg]);
+        let mut cmd = std::process::Command::new("afconvert");
+        cmd.args(["-d", data_format, "-f", file_format]);
+        if !matches!(options.format, TranscodeTargetFormat::Flac | TranscodeTargetFormat::Wav) {
+            cmd.args(["-b", &bitrate_arg]);
+        }
 
-    if options.downsample_44k {
-        cmd.args(["--samplerate", "44100"]);
-    }
-    if options.downmix_mono {
-        cmd.args(["-c", "1"]);
-    }
+        if options.downsample_44k {
+            cmd.args(["--samplerate", "44100"]);
+        }
+        if options.downmix_mono {
+            cmd.args(["-c", "1"]);
+        }
 
-    cmd.arg(src).arg(dest);
+        cmd.arg(src).arg(dest);
 
-    if let Ok(res) = cmd.output() {
-        if res.status.success() && dest.exists() {
-            return Ok(());
+        if let Ok(res) = cmd.output() {
+            if res.status.success() && dest.exists() {
+                return Ok(());
+            }
         }
     }
 
-    // Fallback to ffmpeg (e.g. for .wma files unsupported by afconvert); check common Homebrew paths too
+    // Fallback to ffmpeg (e.g. for OGG Vorbis, WMA, or .wma input unsupported by afconvert); check common Homebrew paths too
     for ffmpeg_bin in ["ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"] {
         let mut ff = std::process::Command::new(ffmpeg_bin);
-        ff.args(["-y", "-i"])
-            .arg(src)
-            .args(["-b:a", &format!("{}k", options.bitrate_kbps)]);
+        ff.args(["-y", "-i"]).arg(src);
+        match options.format {
+            TranscodeTargetFormat::Flac => {
+                ff.args(["-c:a", "flac"]);
+            }
+            TranscodeTargetFormat::Ogg => {
+                ff.args(["-c:a", "libvorbis", "-b:a", &format!("{}k", options.bitrate_kbps)]);
+            }
+            TranscodeTargetFormat::Wav => {}
+            TranscodeTargetFormat::Mp3 | TranscodeTargetFormat::Aac => {
+                ff.args(["-b:a", &format!("{}k", options.bitrate_kbps)]);
+            }
+        }
         if options.downsample_44k {
             ff.args(["-ar", "44100"]);
         }
@@ -291,6 +341,10 @@ fn macos_transcode(
                 return Ok(());
             }
         }
+    }
+
+    if options.format == TranscodeTargetFormat::Ogg {
+        return Err("OGG Vorbis encoding on macOS requires FFmpeg (e.g. `brew install ffmpeg`).".to_string());
     }
 
     transcode_to_wav_pure_rust(src, dest, options)
@@ -306,9 +360,19 @@ fn linux_transcode(
     options: &TranscodeOptions,
 ) -> Result<(), String> {
     let mut cmd = std::process::Command::new("ffmpeg");
-    cmd.args(["-y", "-i"])
-        .arg(src)
-        .args(["-b:a", &format!("{}k", options.bitrate_kbps)]);
+    cmd.args(["-y", "-i"]).arg(src);
+    match options.format {
+        TranscodeTargetFormat::Flac => {
+            cmd.args(["-c:a", "flac"]);
+        }
+        TranscodeTargetFormat::Ogg => {
+            cmd.args(["-c:a", "libvorbis", "-b:a", &format!("{}k", options.bitrate_kbps)]);
+        }
+        TranscodeTargetFormat::Wav => {}
+        TranscodeTargetFormat::Mp3 | TranscodeTargetFormat::Aac => {
+            cmd.args(["-b:a", &format!("{}k", options.bitrate_kbps)]);
+        }
+    }
 
     if options.downsample_44k {
         cmd.args(["-ar", "44100"]);
@@ -323,6 +387,10 @@ fn linux_transcode(
         if out.status.success() && dest.exists() {
             return Ok(());
         }
+    }
+
+    if options.format == TranscodeTargetFormat::Ogg {
+        return Err("OGG Vorbis encoding on Linux requires FFmpeg installed on PATH.".to_string());
     }
 
     transcode_to_wav_pure_rust(src, dest, options)

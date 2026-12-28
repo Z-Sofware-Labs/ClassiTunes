@@ -1,6 +1,8 @@
 use serde::Deserialize;
 
 pub mod audio_engine;
+pub mod cd_burner;
+pub mod cd_ripper;
 pub mod db;
 pub mod itunes_db;
 pub mod ios_device;
@@ -3479,6 +3481,17 @@ pub fn run() {
             ios_device::list_ios_music_apps,
             ios_device::list_ios_app_contents,
             ios_device::delete_ios_app_file,
+            cd_ripper::list_audio_cds,
+            cd_ripper::eject_audio_cd,
+            cd_ripper::cancel_cd_rip,
+            cd_ripper::prepare_cd_track_for_playback,
+            cd_ripper::lookup_cd_metadata,
+            cd_ripper::search_itunes_albums,
+            cd_ripper::fetch_itunes_album_tracks,
+            cd_ripper::rip_audio_cd,
+            cd_burner::list_cd_burners,
+            cd_burner::cancel_cd_burn,
+            cd_burner::burn_playlist_to_cd,
             eject_device,
             list_device_contents,
             delete_device_file,

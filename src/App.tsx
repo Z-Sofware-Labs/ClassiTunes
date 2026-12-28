@@ -17,7 +17,7 @@ import { exportPlaylistToDesktopCsv } from './utils/csvExport';
 import { exportPlaylistToM3u, pickAndReadM3uFile, parseM3uEntries, M3uEntry } from './utils/m3uExport';
 import { isInternalDragActive, resetDragCursor, CUSTOM_DROP_PLAYLIST_EVENT, CUSTOM_DROP_DEVICE_EVENT, AUTO_EXPAND_FOLDER_EVENT } from './utils/customDrag';
 import { ContextMenu, ContextMenuState } from './components/ContextMenu';
-import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, listConnectedDevices, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, convertWmaToM4a, installFfmpeg, SyncProgressEvent, enterMiniPlayerWindow, exitMiniPlayerWindow, setMiniPlayerAlwaysOnTop, pickTauriFiles, pickTauriDirectory, openFileLocation, openLogDirectory, tauriMinimize, tauriMaximize, tauriClose } from './utils/tauriWindow';
+import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, AudioCdDrive, CdBurnerDrive, CdBurnProgressEvent, listConnectedDevices, listAudioCds, listCdBurners, cancelCdBurn, ejectAudioCd, prepareCdTrackForPlayback, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, convertWmaToM4a, installFfmpeg, SyncProgressEvent, enterMiniPlayerWindow, exitMiniPlayerWindow, setMiniPlayerAlwaysOnTop, pickTauriFiles, pickTauriDirectory, openFileLocation, openLogDirectory, tauriMinimize, tauriMaximize, tauriClose } from './utils/tauriWindow';
 import { platformInfo } from './utils/platform';
 import { hydrateTrackMedia, saveTracksMetadata, upsertTracksMetadata, getTracksMetadata, deleteMediaFile, clearAllMediaStorage, getCachedArtwork, setCachedArtwork, clearCachedArtwork, getAlbumArtworkCacheKey, dataURLtoBlob, saveMediaFile, savePlaybackMetadata, getAllPlaybackMetadata, deletePlaybackMetadata, trimArtworkBlobs, internTrackStrings, extractPlaybackMetadataFromTracks } from './services/mediaStorage';
 import { Upload, Music, Disc, X } from 'lucide-react';
@@ -30,6 +30,8 @@ const SmartPlaylistModal = lazy(() => import('./components/SmartPlaylistModal').
 const AboutModal = lazy(() => import('./components/AboutModal').then(m => ({ default: m.AboutModal })));
 const OptionsModal = lazy(() => import('./components/OptionsModal').then(m => ({ default: m.OptionsModal })));
 const DeviceManagerView = lazy(() => import('./components/DeviceManagerView').then(m => ({ default: m.DeviceManagerView })));
+const AudioCdView = lazy(() => import('./components/AudioCdView').then(m => ({ default: m.AudioCdView })));
+const BurnCdView = lazy(() => import('./components/BurnCdView').then(m => ({ default: m.BurnCdView })));
 
 export default function App() {
   const isMac = platformInfo.isMacOS;
@@ -338,10 +340,18 @@ export default function App() {
     });
   }, [tracks, checkedTrackIds]);
 
-  // Connected MP3 / iPod Storage Devices
+  // Connected MP3 / iPod Storage Devices & Audio CDs
   const [connectedDevices, setConnectedDevices] = useState<Mp3Device[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<Mp3Device | null>(null);
   const [selectedDeviceTracks, setSelectedDeviceTracks] = useState<Track[]>([]);
+  const [audioCds, setAudioCds] = useState<AudioCdDrive[]>([]);
+  const [selectedAudioCd, setSelectedAudioCd] = useState<AudioCdDrive | null>(null);
+  const [loadingCdTrackNumber, setLoadingCdTrackNumber] = useState<number | null>(null);
+  const [cdLookupTrigger, setCdLookupTrigger] = useState<number>(0);
+  const [cdInfoTrigger, setCdInfoTrigger] = useState<number>(0);
+  const [hasCdBurner, setHasCdBurner] = useState<boolean>(false);
+  const [blankBurners, setBlankBurners] = useState<CdBurnerDrive[]>([]);
+  const [burnModalData, setBurnModalData] = useState<{ playlistName: string; tracks: Track[]; burnerId?: string } | null>(null);
   const [deviceCheckedTrackIds, setDeviceCheckedTrackIds] = useState<Set<string>>(() => {
     try {
       const saved = localStorage.getItem('device_checked_tracks');
@@ -378,6 +388,7 @@ export default function App() {
     window.addEventListener('classitunes:device-sync-progress', handleCustomSync);
 
     let unlisten: (() => void) | null = null;
+    let unlistenBurn: (() => void) | null = null;
     let rafId: number | null = null;
     let latestEvent: SyncProgressEvent | null = null;
 
@@ -415,6 +426,24 @@ export default function App() {
             rafId = requestAnimationFrame(flush);
           }
         }).then(un => { unlisten = un; });
+
+        // Mirror CD Burning progress into the top LCD bar so users can browse while burning
+        listen<CdBurnProgressEvent>('cd-burn-progress', (event) => {
+          const p = event.payload;
+          setDeviceSyncProgress({
+            active: true,
+            current: p.currentIndex,
+            total: Math.max(1, p.totalTracks),
+            title: p.message || p.currentTitle || 'Burning CD…',
+            deviceName: 'CD Burner',
+            isComplete: p.isComplete,
+          });
+          if (p.isComplete) {
+            setTimeout(() => {
+              setDeviceSyncProgress(null);
+            }, 3000);
+          }
+        }).then(un => { unlistenBurn = un; });
       }).catch(() => {});
     }
 
@@ -422,13 +451,36 @@ export default function App() {
       if (rafId !== null) cancelAnimationFrame(rafId);
       window.removeEventListener('classitunes:device-sync-progress', handleCustomSync);
       if (unlisten) unlisten();
+      if (unlistenBurn) unlistenBurn();
     };
   }, [selectedDevice?.name]);
 
   const refreshDevices = useCallback(async () => {
     if (!isTauri()) return;
     try {
-      const devs = await listConnectedDevices();
+      const [rawDevs, cds, burners] = await Promise.all([
+        listConnectedDevices(),
+        listAudioCds(),
+        listCdBurners(),
+      ]);
+      setHasCdBurner(burners.length > 0);
+      // Exclude any optical drive already represented as an Audio CD (e.g. macOS /Volumes/Audio CD or USB CD-ROMs)
+      const normPath = (p: string) => p.replace(/[\\/]+$/, '').toLowerCase();
+      const cdPathSet = new Set(cds.map(c => normPath(c.drivePath)));
+      const devs = rawDevs.filter(d => !cdPathSet.has(normPath(d.mountPoint)));
+      // Option B: only show optical burners in DEVICES when a blank/writable disc is physically inserted
+      const blanks = burners.filter(
+        b => b.mediaPresent && b.mediaWritable && !cdPathSet.has(normPath(b.devicePath))
+      );
+      setBlankBurners(prev => {
+        if (
+          prev.length === blanks.length &&
+          prev.every((b, i) => b.id === blanks[i].id && b.mediaType === blanks[i].mediaType && b.freeMb === blanks[i].freeMb)
+        ) {
+          return prev;
+        }
+        return blanks;
+      });
       setConnectedDevices(prev => {
         if (
           prev.length === devs.length &&
@@ -453,6 +505,28 @@ export default function App() {
           matching.totalBytes === prev.totalBytes &&
           matching.name === prev.name
         ) {
+          return prev;
+        }
+        return matching;
+      });
+      setAudioCds(prev => {
+        if (
+          prev.length === cds.length &&
+          prev.every((c, i) =>
+            c.id === cds[i].id &&
+            c.discId === cds[i].discId &&
+            c.tracks.length === cds[i].tracks.length
+          )
+        ) {
+          return prev;
+        }
+        return cds;
+      });
+      setSelectedAudioCd(prev => {
+        if (!prev) return null;
+        const matching = cds.find(c => c.id === prev.id);
+        if (!matching) return null;
+        if (matching.discId === prev.discId && matching.tracks.length === prev.tracks.length) {
           return prev;
         }
         return matching;
@@ -492,7 +566,113 @@ export default function App() {
     }, 1200);
   };
 
+  const handleEjectAudioCd = async (drivePath: string) => {
+    setSelectedAudioCd(prev => (prev && prev.drivePath === drivePath ? null : prev));
+    setAudioCds(prev => prev.filter(c => c.drivePath !== drivePath));
+    try {
+      await ejectAudioCd(drivePath);
+    } catch (e) {
+      console.warn('Eject Audio CD warning:', e);
+    }
+    setTimeout(() => {
+      void refreshDevices();
+    }, 1500);
+  };
+
+  const handleOpenBurnPlaylist = useCallback((pl: Playlist) => {
+    let plTracks: Track[];
+    if (pl.isSmart) {
+      plTracks = evaluateSmartPlaylist(pl, tracks);
+    } else if (pl.isFolder) {
+      const collectIds = (folderId: string): string[] => {
+        const children = playlists.filter(p => p.parentId === folderId);
+        const ids: string[] = [];
+        for (const child of children) {
+          if (child.isFolder) ids.push(...collectIds(child.id));
+          else if (child.isSmart) ids.push(...evaluateSmartPlaylist(child, tracks).map(t => t.id));
+          else ids.push(...child.trackIds);
+        }
+        return ids;
+      };
+      const idSet = new Set(collectIds(pl.id));
+      plTracks = tracks.filter(t => idSet.has(t.id));
+    } else {
+      const trackMap = new Map(tracks.map(t => [t.id, t]));
+      plTracks = pl.trackIds.map(id => trackMap.get(id)).filter((t): t is Track => Boolean(t));
+    }
+    setBurnModalData({ playlistName: pl.name, tracks: plTracks });
+  }, [playlists, tracks]);
+
+  const handlePlayCdTrack = async (
+    drive: AudioCdDrive,
+    trackNumber: number,
+    meta: {
+      title: string;
+      artist: string;
+      album: string;
+      genre: string;
+      year?: number;
+      coverUrl?: string;
+    },
+    allTracksMeta: Array<{
+      trackNumber: number;
+      title: string;
+      artist: string;
+      startSector: number;
+      endSector: number;
+      durationSecs: number;
+      aiffPath?: string | null;
+    }>
+  ) => {
+    const target = allTracksMeta.find(t => t.trackNumber === trackNumber);
+    if (!target) return;
+    setLoadingCdTrackNumber(trackNumber);
+    try {
+      const wavPath = await prepareCdTrackForPlayback(
+        drive.drivePath,
+        drive.discId,
+        target.trackNumber,
+        target.startSector,
+        target.endSector,
+        target.aiffPath ?? null
+      );
+      const { convertFileSrc } = await import('@tauri-apps/api/core');
+      const audioUrl = convertFileSrc(wavPath);
+      const cdTrack: Track = {
+        id: `cd-${drive.discId}-${target.trackNumber}`,
+        title: meta.title,
+        artist: meta.artist,
+        album: meta.album,
+        genre: meta.genre || 'Audio CD',
+        duration: target.durationSecs,
+        year: meta.year,
+        trackNumber: target.trackNumber,
+        trackTotal: allTracksMeta.length,
+        rating: 0,
+        playCount: 0,
+        coverUrl: meta.coverUrl,
+        audioUrl,
+        format: 'CD-DA',
+        sampleRate: 44100,
+        bitrate: 1411,
+        dateAdded: new Date().toISOString(),
+        filePath: wavPath,
+      };
+      playTrack(cdTrack, [cdTrack]);
+    } catch (err) {
+      console.error('Failed to play Audio CD track:', err);
+    } finally {
+      setLoadingCdTrackNumber(null);
+    }
+  };
+
   const handleStopDeviceSync = async () => {
+    if (deviceSyncProgress?.deviceName === 'CD Burner') {
+      setDeviceSyncProgress(prev => prev ? { ...prev, isComplete: false, title: 'Stopping burn...' } : null);
+      await cancelCdBurn();
+      setDeviceSyncProgress(prev => prev ? { ...prev, isComplete: true, title: 'Burn stopped' } : null);
+      return;
+    }
     setDeviceSyncProgress(prev => prev ? { ...prev, isComplete: false, title: 'Stopping sync...' } : null);
     await cancelDeviceSync();
     setDeviceSyncProgress(prev => prev ? { ...prev, isComplete: true, title: 'Sync stopped' } : null);
@@ -3614,6 +3794,8 @@ function hashString(str: string): string {
   handleDropTracksToDeviceRef.current = handleDropTracksToDevice;
   const connectedDevicesRef = useRef(connectedDevices);
   connectedDevicesRef.current = connectedDevices;
+  const tracksRef = useRef(tracks);
+  tracksRef.current = tracks;
 
   useEffect(() => {
     const handleCustomDropPlaylist = (e: Event) => {
@@ -3625,10 +3807,31 @@ function hashString(str: string): string {
 
     const handleCustomDropDevice = (e: Event) => {
       const customEvent = e as CustomEvent<{ trackIds: string[]; deviceId: string }>;
+      if (!customEvent.detail) return;
+      if (customEvent.detail.deviceId.startsWith('blankcd:')) {
+        const burnerId = customEvent.detail.deviceId.slice('blankcd:'.length);
+        const trackMap = new Map(tracksRef.current.map(t => [t.id, t]));
+        const dropped = customEvent.detail.trackIds
+          .map(id => trackMap.get(id))
+          .filter((t): t is Track => Boolean(t));
+        if (dropped.length > 0) {
+          setSelectedDevice(null);
+          setSelectedAudioCd(null);
+          setBurnModalData(prev => {
+            const existing = prev?.tracks || [];
+            return {
+              playlistName: prev?.playlistName || 'ClassiTunes CD',
+              tracks: [...existing, ...dropped],
+              burnerId,
+            };
+          });
+        }
+        return;
+      }
       const devicesList = connectedDevicesRef.current;
-      if (customEvent.detail && devicesList) {
+      if (devicesList) {
         const dev = devicesList.find(d => d.id === customEvent.detail.deviceId);
-        if (dev) {
+        if (dev && dev.modelDescription !== 'MP3 / Audio Data Disc') {
           handleDropTracksToDeviceRef.current(customEvent.detail.trackIds, dev);
         }
       }
@@ -4928,9 +5131,25 @@ function hashString(str: string): string {
               const t = filteredTracks.find(tr => tr.id === selectedTrackIds[0]);
               if (t?.filePath) void openFileLocation(t.filePath);
             }}
-            canEjectDevice={Boolean(selectedDevice)}
+            canBurnPlaylist={Boolean(
+              hasCdBurner &&
+              !selectedDevice &&
+              !selectedAudioCd &&
+              filteredTracks.length > 0 &&
+              playlists.some(p => p.id === selectedPlaylistId && !p.systemType)
+            )}
+            onBurnPlaylist={() => {
+              const activePl = playlists.find(p => p.id === selectedPlaylistId);
+              if (activePl) handleOpenBurnPlaylist(activePl);
+            }}
+            canLookupCdInfo={Boolean(selectedAudioCd)}
+            onLookupCdInfo={() => {
+              if (selectedAudioCd) setCdLookupTrigger(n => n + 1);
+            }}
+            canEjectDevice={Boolean(selectedDevice || selectedAudioCd)}
             onEjectDevice={() => {
               if (selectedDevice) void handleEjectDevice(selectedDevice.mountPoint);
+              else if (selectedAudioCd) void handleEjectAudioCd(selectedAudioCd.drivePath);
             }}
             onExitApp={() => void tauriClose()}
             hasSelection={selectedTrackIds.length > 0}
@@ -5028,9 +5247,11 @@ function hashString(str: string): string {
         <div style={{ width: `${sidebarWidth}px` }} className="flex shrink-0 h-full relative">
           <Sidebar
             playlists={playlists}
-            selectedPlaylistId={selectedDevice ? '' : selectedPlaylistId}
+            selectedPlaylistId={selectedDevice || selectedAudioCd || burnModalData ? '' : selectedPlaylistId}
             onSelectPlaylist={(id) => {
               setSelectedDevice(null);
+              setSelectedAudioCd(null);
+              setBurnModalData(null);
               setSelectedPlaylistId(id);
               if (id === 'lib_party_shuffle') {
                 setPartyShuffleSeed(Date.now());
@@ -5050,6 +5271,7 @@ function hashString(str: string): string {
             onDeletePlaylist={handleDeletePlaylist}
             onExportPlaylistM3u={handleExportPlaylistM3u}
             onImportPlaylistM3u={handleImportPlaylistM3u}
+            onBurnPlaylistToCd={hasCdBurner ? handleOpenBurnPlaylist : undefined}
             onDropTracksToPlaylist={handleDropTracksToPlaylist}
             onReorderPlaylists={handleReorderPlaylists}
             onImportFiles={handleImportFiles}
@@ -5063,9 +5285,48 @@ function hashString(str: string): string {
             sidebarWidth={sidebarWidth}
             devices={connectedDevices}
             selectedDeviceId={selectedDevice?.id}
-            onSelectDevice={(dev) => setSelectedDevice(dev)}
+            onSelectDevice={(dev) => {
+              setSelectedAudioCd(null);
+              setBurnModalData(null);
+              setSelectedDevice(dev);
+            }}
             onEjectDevice={handleEjectDevice}
             onDropTracksToDevice={handleDropTracksToDevice}
+            audioCds={audioCds}
+            selectedAudioCdId={selectedAudioCd?.id}
+            onSelectAudioCd={(cd) => {
+              setSelectedDevice(null);
+              setBurnModalData(null);
+              setSelectedAudioCd(cd);
+            }}
+            onEjectAudioCd={handleEjectAudioCd}
+            onLookupAudioCd={(cd) => {
+              setSelectedDevice(null);
+              setSelectedAudioCd(cd);
+              setCdLookupTrigger(n => n + 1);
+            }}
+            onOpenAudioCdInfo={(cd) => {
+              setSelectedDevice(null);
+              setSelectedAudioCd(cd);
+              setCdInfoTrigger(n => n + 1);
+            }}
+            blankBurners={blankBurners}
+            selectedBlankBurnerId={burnModalData ? (burnModalData.burnerId || blankBurners[0]?.id || null) : null}
+            burnQueueCount={burnModalData?.tracks.length || 0}
+            onSelectBlankBurner={(burner) => {
+              setSelectedDevice(null);
+              setSelectedAudioCd(null);
+              setBurnModalData(prev => ({
+                playlistName: prev?.playlistName || 'ClassiTunes CD',
+                tracks: prev?.tracks || [],
+                burnerId: burner.id,
+              }));
+            }}
+            onEjectBlankBurner={(devicePath) => {
+              setBlankBurners(prev => prev.filter(b => b.devicePath !== devicePath));
+              void ejectAudioCd(devicePath).catch(() => {});
+              setTimeout(() => { void refreshDevices(); }, 1500);
+            }}
             externalDragTargetId={
               externalDragTarget?.kind === 'playlist'
                 ? externalDragTarget.id
@@ -5090,7 +5351,55 @@ function hashString(str: string): string {
         <main className={`flex-1 flex flex-col overflow-hidden relative transition-colors duration-200 ${
           theme === 'light' ? 'bg-white' : 'bg-[#121212]'
         }`}>
-          {selectedDevice ? (
+          {burnModalData ? (
+            <Suspense fallback={null}>
+              <BurnCdView
+                playlistName={burnModalData.playlistName}
+                initialTracks={burnModalData.tracks}
+                preferredBurnerId={burnModalData.burnerId}
+                theme={theme}
+                appSettings={appSettings}
+                onOpenBurnSettings={() => {
+                  setOptionsInitialTab('cd');
+                  setIsOptionsOpen(true);
+                }}
+                onClose={() => setBurnModalData(null)}
+              />
+            </Suspense>
+          ) : selectedAudioCd ? (
+            <Suspense fallback={null}>
+              <AudioCdView
+                cdDrive={selectedAudioCd}
+                theme={theme}
+                appSettings={appSettings}
+                currentTrack={currentTrack}
+                isPlaying={isPlaying}
+                loadingTrackNumber={loadingCdTrackNumber}
+                lookupTrigger={cdLookupTrigger}
+                infoTrigger={cdInfoTrigger}
+                onPlayCdTrack={handlePlayCdTrack}
+                onTogglePlayPause={togglePlay}
+                onEjectCd={handleEjectAudioCd}
+                onOpenCdSettings={() => {
+                  setOptionsInitialTab('cd');
+                  setIsOptionsOpen(true);
+                }}
+                onRipComplete={(rippedFiles) => {
+                  if (rippedFiles.length > 0) {
+                    void handleImportFiles(rippedFiles);
+                  }
+                }}
+                onUpdateCdCover={(discId, nextCoverUrl) => {
+                  const resolved = resolveNativeCoverUrlSync(nextCoverUrl) || nextCoverUrl;
+                  setCurrentTrack(prev =>
+                    prev && prev.id.startsWith(`cd-${discId}-`)
+                      ? { ...prev, coverUrl: resolved }
+                      : prev
+                  );
+                }}
+              />
+            </Suspense>
+          ) : selectedDevice ? (
             <Suspense fallback={null}>
               <DeviceManagerView
                 device={selectedDevice}
@@ -5271,6 +5580,13 @@ function hashString(str: string): string {
         playlists={playlists}
         devices={connectedDevices}
         onImportToDevice={handleDropTracksToDevice}
+        onBurnTracksToCd={hasCdBurner ? (selectedForBurn) => {
+          const activePl = playlists.find(p => p.id === selectedPlaylistId);
+          setBurnModalData({
+            playlistName: activePl?.name || 'ClassiTunes CD',
+            tracks: selectedForBurn,
+          });
+        } : undefined}
         onPlayTrack={playTrack}
         onTogglePlay={togglePlay}
         onOpenGetInfo={handleOpenGetInfo}

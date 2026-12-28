@@ -19,6 +19,7 @@ interface ContextMenuProps {
   playlists: Playlist[];
   devices?: Mp3Device[];
   onImportToDevice?: (trackIds: string[], device: Mp3Device) => void;
+  onBurnTracksToCd?: (tracks: Track[]) => void;
   onPlayTrack: (track: Track, queue?: Track[]) => void;
   onTogglePlay: () => void;
   onOpenGetInfo: (trackOrTracks: Track | Track[], navigationTracks?: Track[]) => void;
@@ -53,6 +54,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   playlists,
   devices = [],
   onImportToDevice,
+  onBurnTracksToCd,
   onPlayTrack,
   onTogglePlay,
   onOpenGetInfo,
@@ -525,16 +527,16 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         )}
       </div>
 
-      {/* Copy / Import to Device Submenu */}
-      {devices.length > 0 && onImportToDevice && !isDeviceContext && (
+      {/* Copy To (Devices + Burn to CD) */}
+      {!isDeviceContext && ((devices.length > 0 && onImportToDevice) || onBurnTracksToCd) && (
         <>
           <div className={`border-t my-1 ${isLight ? 'border-gray-200' : 'border-white/10'}`} />
           <div className="relative group/device">
             <div className={`px-3 py-1 text-[10px] font-bold uppercase ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
-              Copy to Device
+              Copy to
             </div>
             <div className="space-y-0.5">
-              {devices.map((dev) => {
+              {onImportToDevice && devices.filter((dev) => dev.modelDescription !== 'MP3 / Audio Data Disc').map((dev) => {
                 return (
                   <button
                     key={dev.id}
@@ -557,6 +559,23 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                   </button>
                 );
               })}
+
+              {onBurnTracksToCd && (
+                <button
+                  onClick={() => {
+                    onBurnTracksToCd(effectiveSelectedTracks);
+                    onClose();
+                  }}
+                  className={`w-full px-3 py-1 flex items-center gap-2 pl-4 text-[11px] transition-colors ${
+                    isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-indigo-600 hover:text-white'
+                  }`}
+                >
+                  <Disc className="w-3.5 h-3.5 text-amber-500" />
+                  <span className="truncate">
+                    Burn to CD ({effectiveTrackIds.length > 1 ? `${effectiveTrackIds.length} ${isCheckboxEngaged ? 'Checked Songs' : 'Songs'}` : '1 Song'})
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         </>

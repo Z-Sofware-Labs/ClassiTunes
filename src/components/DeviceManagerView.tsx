@@ -120,8 +120,15 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
 }) => {
   const isLight = theme === 'light';
 
-  // Active top tab: 'summary' | 'contents'
-  const [activeTab, setActiveTab] = useState<'summary' | 'contents'>('summary');
+  const isReadOnlyOpticalDisc = device.modelDescription === 'MP3 / Audio Data Disc';
+  // Active top tab: 'summary' | 'contents' (MP3 / Audio Data Discs are read-only and open directly to Contents)
+  const [activeTab, setActiveTab] = useState<'summary' | 'contents'>(isReadOnlyOpticalDisc ? 'contents' : 'summary');
+
+  useEffect(() => {
+    if (isReadOnlyOpticalDisc) {
+      setActiveTab('contents');
+    }
+  }, [device.id, isReadOnlyOpticalDisc]);
 
   // Sync mode: 'all' | 'playlists'
   const [syncMode, setSyncMode] = useState<'all' | 'playlists'>('all');
@@ -884,20 +891,22 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
           <div className={`inline-flex rounded-md p-0.5 border shadow-inner ${
             isLight ? 'bg-gray-200 border-gray-300' : 'bg-black/30 border-white/10'
           }`}>
-            <button
-              onClick={() => setActiveTab('summary')}
-              className={`px-4 py-1 text-xs font-semibold rounded transition-all ${
-                activeTab === 'summary'
-                  ? isLight
-                    ? 'bg-gradient-to-b from-white to-gray-100 text-gray-900 shadow-sm'
-                    : 'bg-gradient-to-b from-[#3a3d43] to-[#2a2c31] text-white shadow-sm'
-                  : isLight
-                    ? 'text-gray-600 hover:text-gray-900'
-                    : 'text-gray-400 hover:text-gray-200'
-              }`}
-            >
-              Summary
-            </button>
+            {!isReadOnlyOpticalDisc && (
+              <button
+                onClick={() => setActiveTab('summary')}
+                className={`px-4 py-1 text-xs font-semibold rounded transition-all ${
+                  activeTab === 'summary'
+                    ? isLight
+                      ? 'bg-gradient-to-b from-white to-gray-100 text-gray-900 shadow-sm'
+                      : 'bg-gradient-to-b from-[#3a3d43] to-[#2a2c31] text-white shadow-sm'
+                    : isLight
+                      ? 'text-gray-600 hover:text-gray-900'
+                      : 'text-gray-400 hover:text-gray-200'
+                }`}
+              >
+                Summary
+              </button>
+            )}
 
             <button
               onClick={() => setActiveTab('contents')}
@@ -911,7 +920,7 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
                     : 'text-gray-400 hover:text-gray-200'
               }`}
             >
-              Contents ({deviceContents.length})
+              {isReadOnlyOpticalDisc ? `MP3 Disc (${deviceContents.length})` : `Contents (${deviceContents.length})`}
             </button>
           </div>
         </div>

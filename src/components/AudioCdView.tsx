@@ -1,0 +1,2041 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Disc,
+  Play,
+  Pause,
+  Loader2,
+  Download,
+  Search,
+  ArrowUpFromLine,
+  CheckCircle2,
+  AlertCircle,
+  Settings,
+  XCircle,
+  Image as ImageIcon,
+  Music,
+  SlidersHorizontal,
+  RotateCcw,
+  Info,
+  X,
+  ClipboardPaste,
+} from 'lucide-react';
+import { AppSettings, Track } from '../types';
+import {
+  AudioCdDrive,
+  CdLookupRelease,
+  CdRipProgressEvent,
+  ItunesAlbumResult,
+  cancelCdRip,
+  lookupCdMetadata,
+  searchItunesAlbums,
+  fetchItunesAlbumTracks,
+  ripAudioCd,
+  resolveNativeCoverUrlSync,
+  isTauri,
+} from '../utils/tauriWindow';
+
+interface AudioCdViewProps {
+  cdDrive: AudioCdDrive;
+  theme: 'dark' | 'light';
+  appSettings: AppSettings;
+  currentTrack: Track | null;
+  isPlaying: boolean;
+  loadingTrackNumber: number | null;
+  lookupTrigger?: number;
+  infoTrigger?: number;
+  onPlayCdTrack: (
+    drive: AudioCdDrive,
+    trackNumber: number,
+    meta: {
+      title: string;
+      artist: string;
+      album: string;
+      genre: string;
+      year?: number;
+      coverUrl?: string;
+    },
+    allTracksMeta: Array<{
+      trackNumber: number;
+      title: string;
+      artist: string;
+      startSector: number;
+      endSector: number;
+      durationSecs: number;
+      aiffPath?: string | null;
+    }>
+  ) => void;
+  onTogglePlayPause: () => void;
+  onEjectCd: (drivePath: string) => void;
+  onOpenCdSettings: () => void;
+  onRipComplete: (rippedFiles: string[]) => void;
+  onUpdateCdCover?: (discId: string, coverUrl: string) => void;
+}
+
+interface EditableTrackRow {
+  trackNumber: number;
+  startSector: number;
+  endSector: number;
+  durationSecs: number;
+  title: string;
+  artist: string;
+  aiffPath?: string | null;
+  checked: boolean;
+}
+
+type CdColumnId =
+  | 'play'
+  | 'check'
+  | 'trackNumber'
+  | 'title'
+  | 'time'
+  | 'artist'
+  | 'albumTitle'
+  | 'albumArtist'
+  | 'genre'
+  | 'year'
+  | 'status';
+
+interface CdColumnDef {
+  id: CdColumnId;
+  label: string;
+  defaultWidth: number;
+  minWidth: number;
+  align?: 'left' | 'center' | 'right';
+  required?: boolean;
+}
+
+const CD_COLUMNS: CdColumnDef[] = [
+  { id: 'play', label: 'Play', defaultWidth: 44, minWidth: 36, align: 'center' },
+  { id: 'check', label: 'Check', defaultWidth: 36, minWidth: 32, align: 'center' },
+  { id: 'trackNumber', label: '#', defaultWidth: 38, minWidth: 32, align: 'center' },
+  { id: 'title', label: 'Title', defaultWidth: 220, minWidth: 110, required: true },
+  { id: 'time', label: 'Time', defaultWidth: 58, minWidth: 48, align: 'right' },
+  { id: 'artist', label: 'Artist', defaultWidth: 150, minWidth: 90 },
+  { id: 'albumTitle', label: 'Album Title', defaultWidth: 165, minWidth: 95 },
+  { id: 'albumArtist', label: 'Album Artist', defaultWidth: 145, minWidth: 90 },
+  { id: 'genre', label: 'Genre', defaultWidth: 110, minWidth: 70 },
+  { id: 'year', label: 'Year', defaultWidth: 64, minWidth: 54 },
+  { id: 'status', label: 'Status', defaultWidth: 92, minWidth: 68, align: 'right' },
+];
+
+const CD_COLUMN_MAP: Record<CdColumnId, CdColumnDef> = CD_COLUMNS.reduce(
+  (acc, c) => {
+    acc[c.id] = c;
+    return acc;
+  },
+  {} as Record<CdColumnId, CdColumnDef>
+);
+
+const DEFAULT_CD_ORDER: CdColumnId[] = CD_COLUMNS.map((c) => c.id);
+const DEFAULT_CD_VISIBLE: CdColumnId[] = [...DEFAULT_CD_ORDER];
+const DEFAULT_CD_WIDTHS: Record<CdColumnId, number> = CD_COLUMNS.reduce(
+  (acc, c) => {
+    acc[c.id] = c.defaultWidth;
+    return acc;
+  },
+  {} as Record<CdColumnId, number>
+);
+
+const LS_CD_ORDER = 'classitunes_cd_column_order';
+const LS_CD_VISIBLE = 'classitunes_cd_visible_columns';
+const LS_CD_WIDTHS = 'classitunes_cd_column_widths';
+
+function loadSavedOrder(): CdColumnId[] {
+  try {
+    const raw = localStorage.getItem(LS_CD_ORDER);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const valid = parsed.filter((id): id is CdColumnId => id in CD_COLUMN_MAP);
+        const missing = DEFAULT_CD_ORDER.filter((id) => !valid.includes(id));
+        return [...valid, ...missing];
+      }
+    }
+  } catch {}
+  return [...DEFAULT_CD_ORDER];
+}
+
+function loadSavedVisible(order: CdColumnId[]): CdColumnId[] {
+  try {
+    const raw = localStorage.getItem(LS_CD_VISIBLE);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const set = new Set<CdColumnId>(parsed.filter((id): id is CdColumnId => id in CD_COLUMN_MAP));
+        set.add('title');
+        return order.filter((id) => set.has(id));
+      }
+    }
+  } catch {}
+  return [...DEFAULT_CD_VISIBLE];
+}
+
+function loadSavedWidths(): Record<CdColumnId, number> {
+  try {
+    const raw = localStorage.getItem(LS_CD_WIDTHS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const merged = { ...DEFAULT_CD_WIDTHS };
+        for (const col of CD_COLUMNS) {
+          const v = parsed[col.id];
+          if (typeof v === 'number' && Number.isFinite(v) && v >= col.minWidth) {
+            merged[col.id] = Math.round(v);
+          }
+        }
+        return merged;
+      }
+    }
+  } catch {}
+  return { ...DEFAULT_CD_WIDTHS };
+}
+
+function formatDuration(secs: number): string {
+  const safe = Math.max(0, Math.floor(secs || 0));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
+
+/** Plays a classic iTunes-inspired 3-note ascending chime when CD ripping finishes. */
+function playCdRipCompleteChime(): void {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime + 0.02;
+
+    // Warm ascending C-major marimba/bell triad (C5 -> E5 -> G5 -> C6)
+    const notes = [
+      { freq: 523.25, start: 0.0, dur: 0.32, gain: 0.14 },
+      { freq: 659.25, start: 0.11, dur: 0.34, gain: 0.14 },
+      { freq: 783.99, start: 0.22, dur: 0.38, gain: 0.15 },
+      { freq: 1046.5, start: 0.33, dur: 0.65, gain: 0.13 },
+    ];
+
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const overtone = ctx.createOscillator();
+      const env = ctx.createGain();
+      const overtoneGain = ctx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, now + n.start);
+
+      overtone.type = 'triangle';
+      overtone.frequency.setValueAtTime(n.freq * 2, now + n.start);
+      overtoneGain.gain.setValueAtTime(0.18, now + n.start);
+
+      env.gain.setValueAtTime(0.0001, now + n.start);
+      env.gain.exponentialRampToValueAtTime(n.gain, now + n.start + 0.015);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
+
+      osc.connect(env);
+      overtone.connect(overtoneGain);
+      overtoneGain.connect(env);
+      env.connect(ctx.destination);
+
+      osc.start(now + n.start);
+      overtone.start(now + n.start);
+      osc.stop(now + n.start + n.dur + 0.02);
+      overtone.stop(now + n.start + n.dur + 0.02);
+    }
+
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 1250);
+  } catch {}
+}
+
+export const AudioCdView: React.FC<AudioCdViewProps> = ({
+  cdDrive,
+  theme,
+  appSettings,
+  currentTrack,
+  isPlaying,
+  loadingTrackNumber,
+  lookupTrigger = 0,
+  infoTrigger = 0,
+  onPlayCdTrack,
+  onTogglePlayPause,
+  onEjectCd,
+  onOpenCdSettings,
+  onRipComplete,
+  onUpdateCdCover,
+}) => {
+  const isLight = theme === 'light';
+  const coverInputRef = useRef<HTMLInputElement>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+  const colMenuRef = useRef<HTMLDivElement>(null);
+  const tableContainerRef = useRef<HTMLDivElement>(null);
+  const lastLookupTriggerRef = useRef<number>(lookupTrigger);
+  const lastInfoTriggerRef = useRef<number>(infoTrigger);
+
+  // Manual CD "Get Info" Modal State + Apple iTunes Album Search
+  const [isCdInfoModalOpen, setIsCdInfoModalOpen] = useState(false);
+  const [cdInfoDraft, setCdInfoDraft] = useState({
+    albumTitle: '',
+    albumArtist: '',
+    genre: '',
+    year: '',
+    coverUrl: '',
+  });
+  const [itunesQuery, setItunesQuery] = useState('');
+  const [itunesResults, setItunesResults] = useState<ItunesAlbumResult[]>([]);
+  const [isSearchingItunes, setIsSearchingItunes] = useState(false);
+  const [applyingItunesId, setApplyingItunesId] = useState<number | null>(null);
+  const [itunesSearchError, setItunesSearchError] = useState<string | null>(null);
+
+  // Row selection + translucent rubber-band marquee box state
+  const [selectedTrackNums, setSelectedTrackNums] = useState<number[]>([]);
+  const selectedTrackNumsRef = useRef<number[]>([]);
+  selectedTrackNumsRef.current = selectedTrackNums;
+  const [selectionBox, setSelectionBox] = useState<{
+    startX: number;
+    startY: number;
+    currentX: number;
+    currentY: number;
+  } | null>(null);
+  const isBoxMouseDownRef = useRef(false);
+  const isBoxDraggingRef = useRef(false);
+  const boxStartPosRef = useRef<{ x: number; y: number } | null>(null);
+  const boxInitialSelectionRef = useRef<number[]>([]);
+  const boxRowRectsRef = useRef<Array<{ trackNumber: number; rect: DOMRect }>>([]);
+  const boxBlankClickRef = useRef(false);
+
+  const [albumTitle, setAlbumTitle] = useState<string>(cdDrive.label || 'Audio CD');
+  const [albumArtist, setAlbumArtist] = useState<string>('Unknown Artist');
+  const [year, setYear] = useState<string>('');
+  const [genre, setGenre] = useState<string>('');
+  const [coverUrl, setCoverUrl] = useState<string>('');
+  const [rows, setRows] = useState<EditableTrackRow[]>([]);
+
+  // Customizable columns state (persisted in localStorage)
+  const [columnOrder, setColumnOrder] = useState<CdColumnId[]>(() => loadSavedOrder());
+  const [visibleColumns, setVisibleColumns] = useState<CdColumnId[]>(() => loadSavedVisible(loadSavedOrder()));
+  const [columnWidths, setColumnWidths] = useState<Record<CdColumnId, number>>(() => loadSavedWidths());
+  const [colMenuPos, setColMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [draggingCol, setDraggingCol] = useState<CdColumnId | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<{ id: CdColumnId; side: 'before' | 'after' } | null>(null);
+  const [isResizingCol, setIsResizingCol] = useState(false);
+  const isResizingColRef = useRef(false);
+
+  // MusicBrainz lookup state
+  const [isLookingUp, setIsLookingUp] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [lookupReleases, setLookupReleases] = useState<CdLookupRelease[]>([]);
+  const [selectedReleaseIdx, setSelectedReleaseIdx] = useState<number>(0);
+
+  // Ripping state
+  const [isRipping, setIsRipping] = useState(false);
+  const [ripProgress, setRipProgress] = useState<CdRipProgressEvent | null>(null);
+  const [completedTracks, setCompletedTracks] = useState<Set<number>>(new Set());
+  const [ripMessage, setRipMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+  // CD-only right-click context menu
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+
+  // Reset editable state whenever a different disc is inserted/selected
+  useEffect(() => {
+    setAlbumTitle(cdDrive.label || 'Audio CD');
+    setAlbumArtist('Unknown Artist');
+    setYear('');
+    setGenre('');
+    setCoverUrl('');
+    setLookupReleases([]);
+    setSelectedReleaseIdx(0);
+    setLookupError(null);
+    setCompletedTracks(new Set());
+    setRipMessage(null);
+    setSelectedTrackNums([]);
+    setRows(
+      cdDrive.tracks.map((t) => ({
+        trackNumber: t.trackNumber,
+        startSector: t.startSector,
+        endSector: t.endSector,
+        durationSecs: t.durationSecs,
+        title: t.title || `Track ${t.trackNumber.toString().padStart(2, '0')}`,
+        artist: t.artist || '',
+        aiffPath: t.aiffPath ?? null,
+        checked: true,
+      }))
+    );
+  }, [cdDrive.discId, cdDrive.drivePath]);
+
+  // Global mouse listeners for Audio CD translucent rubber-band selection box
+  useEffect(() => {
+    const resetBox = () => {
+      isBoxMouseDownRef.current = false;
+      isBoxDraggingRef.current = false;
+      boxStartPosRef.current = null;
+      boxBlankClickRef.current = false;
+      setSelectionBox(null);
+    };
+
+    const onMove = (e: MouseEvent) => {
+      if (!isBoxMouseDownRef.current || !boxStartPosRef.current) return;
+      const dx = e.clientX - boxStartPosRef.current.x;
+      const dy = e.clientY - boxStartPosRef.current.y;
+      if (!isBoxDraggingRef.current && Math.hypot(dx, dy) > 5) {
+        isBoxDraggingRef.current = true;
+      }
+      if (!isBoxDraggingRef.current) return;
+
+      setSelectionBox({
+        startX: boxStartPosRef.current.x,
+        startY: boxStartPosRef.current.y,
+        currentX: e.clientX,
+        currentY: e.clientY,
+      });
+
+      const left = Math.min(boxStartPosRef.current.x, e.clientX);
+      const top = Math.min(boxStartPosRef.current.y, e.clientY);
+      const right = Math.max(boxStartPosRef.current.x, e.clientX);
+      const bottom = Math.max(boxStartPosRef.current.y, e.clientY);
+
+      const hit: number[] = [];
+      for (const item of boxRowRectsRef.current) {
+        const r = item.rect;
+        if (!(right <= r.left || left >= r.right || bottom <= r.top || top >= r.bottom)) {
+          hit.push(item.trackNumber);
+        }
+      }
+      setSelectedTrackNums(Array.from(new Set([...boxInitialSelectionRef.current, ...hit])));
+    };
+
+    const onUp = () => {
+      if (!isBoxMouseDownRef.current) return;
+      if (!isBoxDraggingRef.current && boxBlankClickRef.current) {
+        setSelectedTrackNums([]);
+      }
+      resetBox();
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', resetBox);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', resetBox);
+    };
+  }, []);
+
+  const handleCdTableMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, input, select, textarea, a, svg, th')) return;
+
+    const isRow = Boolean(target.closest('tbody tr[data-cd-track]'));
+    boxBlankClickRef.current = !isRow;
+    isBoxMouseDownRef.current = true;
+    isBoxDraggingRef.current = false;
+    boxStartPosRef.current = { x: e.clientX, y: e.clientY };
+    boxInitialSelectionRef.current = e.shiftKey || e.ctrlKey || e.metaKey ? [...selectedTrackNumsRef.current] : [];
+
+    const rects: Array<{ trackNumber: number; rect: DOMRect }> = [];
+    const container = tableContainerRef.current;
+    if (container) {
+      container.querySelectorAll<HTMLElement>('tbody tr[data-cd-track]').forEach((el) => {
+        const num = Number(el.getAttribute('data-cd-track'));
+        const rect = el.getBoundingClientRect();
+        if (Number.isFinite(num) && rect.width > 0 && rect.height > 0) {
+          rects.push({ trackNumber: num, rect });
+        }
+      });
+    }
+    boxRowRectsRef.current = rects;
+  };
+
+  const handleCdRowClick = (trackNumber: number, e: React.MouseEvent) => {
+    if (isBoxDraggingRef.current) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, input')) return;
+
+    if (e.ctrlKey || e.metaKey) {
+      setSelectedTrackNums((prev) =>
+        prev.includes(trackNumber) ? prev.filter((n) => n !== trackNumber) : [...prev, trackNumber]
+      );
+    } else if (e.shiftKey && selectedTrackNumsRef.current.length > 0) {
+      const anchor = selectedTrackNumsRef.current[selectedTrackNumsRef.current.length - 1];
+      const lo = Math.min(anchor, trackNumber);
+      const hi = Math.max(anchor, trackNumber);
+      const range = rows.filter((r) => r.trackNumber >= lo && r.trackNumber <= hi).map((r) => r.trackNumber);
+      setSelectedTrackNums(Array.from(new Set([...selectedTrackNumsRef.current, ...range])));
+    } else {
+      setSelectedTrackNums([trackNumber]);
+    }
+  };
+
+  const setCheckedForSelected = (checked: boolean) => {
+    const selSet = new Set(selectedTrackNums);
+    if (selSet.size === 0) return;
+    setRows((prev) => prev.map((r) => (selSet.has(r.trackNumber) ? { ...r, checked } : r)));
+  };
+
+  // Dismiss menus on outside click / Escape
+  useEffect(() => {
+    if (!contextMenu && !colMenuPos) return;
+    const onDown = (e: MouseEvent) => {
+      if (contextMenu && contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
+        setContextMenu(null);
+      }
+      if (colMenuPos && colMenuRef.current && !colMenuRef.current.contains(e.target as Node)) {
+        setColMenuPos(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+        setColMenuPos(null);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [contextMenu, colMenuPos]);
+
+  // Listen for live cd-rip-progress events from Rust
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let active = true;
+    (async () => {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        const fn = await listen<CdRipProgressEvent>('cd-rip-progress', (event) => {
+          if (!active) return;
+          const payload = event.payload;
+          setRipProgress(payload);
+          if ((payload.phase === 'complete' || payload.isComplete) && payload.trackNumber > 0) {
+            setCompletedTracks((prev) => {
+              const next = new Set(prev);
+              next.add(payload.trackNumber);
+              return next;
+            });
+          }
+        });
+        if (active) unlisten = fn;
+        else fn();
+      } catch {}
+    })();
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  // Column customization helpers
+  const persistColumns = useCallback(
+    (order: CdColumnId[], visible: CdColumnId[]) => {
+      setColumnOrder(order);
+      setVisibleColumns(visible);
+      try {
+        localStorage.setItem(LS_CD_ORDER, JSON.stringify(order));
+        localStorage.setItem(LS_CD_VISIBLE, JSON.stringify(visible));
+      } catch {}
+    },
+    []
+  );
+
+  const toggleColumnVisibility = (colId: CdColumnId) => {
+    if (CD_COLUMN_MAP[colId].required) return;
+    const isCurrentlyVisible = visibleColumns.includes(colId);
+    let nextVisible: CdColumnId[];
+    if (isCurrentlyVisible) {
+      nextVisible = visibleColumns.filter((id) => id !== colId);
+    } else {
+      const nextSet = new Set([...visibleColumns, colId]);
+      nextVisible = columnOrder.filter((id) => nextSet.has(id));
+    }
+    persistColumns(columnOrder, nextVisible);
+  };
+
+  const resetColumns = () => {
+    const order = [...DEFAULT_CD_ORDER];
+    const visible = [...DEFAULT_CD_VISIBLE];
+    const widths = { ...DEFAULT_CD_WIDTHS };
+    persistColumns(order, visible);
+    setColumnWidths(widths);
+    try {
+      localStorage.setItem(LS_CD_WIDTHS, JSON.stringify(widths));
+    } catch {}
+  };
+
+  const reorderColumns = (fromId: CdColumnId, toId: CdColumnId, side: 'before' | 'after') => {
+    if (fromId === toId) return;
+    const nextOrder = columnOrder.filter((id) => id !== fromId);
+    const targetIdx = nextOrder.indexOf(toId);
+    if (targetIdx === -1) return;
+    const insertIdx = side === 'after' ? targetIdx + 1 : targetIdx;
+    nextOrder.splice(insertIdx, 0, fromId);
+
+    const visibleSet = new Set(visibleColumns);
+    const nextVisible = nextOrder.filter((id) => visibleSet.has(id));
+    persistColumns(nextOrder, nextVisible);
+  };
+
+  const handleResizeStart = (e: React.MouseEvent, colId: CdColumnId) => {
+    e.preventDefault();
+    e.stopPropagation();
+    isResizingColRef.current = true;
+    setIsResizingCol(true);
+    document.body.style.cursor = 'col-resize';
+    const startX = e.clientX;
+    const startW = columnWidths[colId] ?? CD_COLUMN_MAP[colId].defaultWidth;
+    const minW = CD_COLUMN_MAP[colId].minWidth;
+
+    const onMove = (ev: MouseEvent) => {
+      const nextW = Math.max(minW, Math.round(startW + (ev.clientX - startX)));
+      setColumnWidths((prev) => ({ ...prev, [colId]: nextW }));
+    };
+
+    const onUp = (ev: MouseEvent) => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      isResizingColRef.current = false;
+      setIsResizingCol(false);
+      document.body.style.cursor = '';
+      const finalW = Math.max(minW, Math.round(startW + (ev.clientX - startX)));
+      setColumnWidths((prev) => {
+        const updated = { ...prev, [colId]: finalW };
+        try {
+          localStorage.setItem(LS_CD_WIDTHS, JSON.stringify(updated));
+        } catch {}
+        return updated;
+      });
+    };
+
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  };
+
+  const openColumnMenuAt = (clientX: number, clientY: number) => {
+    const menuWidth = 210;
+    const menuHeight = 360;
+    const x = Math.min(clientX, window.innerWidth - menuWidth - 8);
+    const y = Math.min(clientY, window.innerHeight - menuHeight - 8);
+    setContextMenu(null);
+    setColMenuPos({ x: Math.max(8, x), y: Math.max(8, y) });
+  };
+
+  const applyRelease = useCallback(
+    (rel: CdLookupRelease) => {
+      setAlbumTitle(rel.title || cdDrive.label || 'Audio CD');
+      setAlbumArtist(rel.artist || 'Unknown Artist');
+      setYear(rel.year ? String(rel.year) : '');
+      setGenre(rel.genre || '');
+      if (rel.coverUrl) {
+        setCoverUrl(rel.coverUrl);
+        onUpdateCdCover?.(cdDrive.discId, rel.coverUrl);
+      }
+      setRows((prev) =>
+        prev.map((row) => {
+          const matched = rel.tracks.find((t) => t.trackNumber === row.trackNumber);
+          if (!matched) return row;
+          return {
+            ...row,
+            title: matched.title || row.title,
+            artist: matched.artist || rel.artist || row.artist,
+          };
+        })
+      );
+    },
+    [cdDrive.label]
+  );
+
+  const handleLookupMetadata = useCallback(async () => {
+    if (isLookingUp || isRipping) return;
+    setIsLookingUp(true);
+    setLookupError(null);
+    setRipMessage(null);
+    try {
+      const releases = await lookupCdMetadata(cdDrive.discId, cdDrive.toc);
+      setLookupReleases(releases);
+      if (releases.length === 0) {
+        setLookupError('No matching album found in MusicBrainz for this disc. You can edit any cell inline below.');
+      } else {
+        setSelectedReleaseIdx(0);
+        applyRelease(releases[0]);
+      }
+    } catch (e: any) {
+      setLookupError(typeof e === 'string' ? e : e?.message || 'MusicBrainz lookup failed.');
+    } finally {
+      setIsLookingUp(false);
+    }
+  }, [applyRelease, cdDrive.discId, isLookingUp, isRipping]);
+
+  // Trigger lookup when invoked from MenuBar or Sidebar right-click menu
+  useEffect(() => {
+    if (lookupTrigger > lastLookupTriggerRef.current) {
+      lastLookupTriggerRef.current = lookupTrigger;
+      void handleLookupMetadata();
+    }
+  }, [lookupTrigger, handleLookupMetadata]);
+
+  const openCdInfoModal = useCallback(() => {
+    setCdInfoDraft({
+      albumTitle,
+      albumArtist,
+      genre,
+      year,
+      coverUrl,
+    });
+    setItunesQuery('');
+    setItunesResults([]);
+    setItunesSearchError(null);
+    setIsCdInfoModalOpen(true);
+  }, [albumArtist, albumTitle, coverUrl, genre, year]);
+
+  const handleSearchItunes = async () => {
+    const q = itunesQuery.trim();
+    if (!q || isSearchingItunes) return;
+    setIsSearchingItunes(true);
+    setItunesSearchError(null);
+    try {
+      const res = await searchItunesAlbums(q, rows.length);
+      setItunesResults(res);
+      if (res.length === 0) {
+        setItunesSearchError('No matching albums found on Apple iTunes.');
+      }
+    } catch (e: any) {
+      setItunesSearchError(typeof e === 'string' ? e : e?.message || 'iTunes search failed.');
+    } finally {
+      setIsSearchingItunes(false);
+    }
+  };
+
+  const handleApplyItunesAlbum = async (album: ItunesAlbumResult) => {
+    if (applyingItunesId !== null) return;
+    setApplyingItunesId(album.collectionId);
+    setItunesSearchError(null);
+    try {
+      const rel = await fetchItunesAlbumTracks(album.collectionId);
+      applyRelease(rel);
+      setCdInfoDraft({
+        albumTitle: rel.title,
+        albumArtist: rel.artist,
+        genre: rel.genre || '',
+        year: rel.year ? String(rel.year) : '',
+        coverUrl: rel.coverUrl || '',
+      });
+      setItunesResults([]);
+      setRipMessage({
+        type: 'success',
+        text: `Applied "${rel.title}" (${rel.tracks.length} tracks) from Apple iTunes.`,
+      });
+      setIsCdInfoModalOpen(false);
+    } catch (e: any) {
+      setItunesSearchError(typeof e === 'string' ? e : e?.message || 'Failed to fetch album tracks.');
+    } finally {
+      setApplyingItunesId(null);
+    }
+  };
+
+  // Trigger manual CD Get Info modal when invoked from Sidebar right-click menu
+  useEffect(() => {
+    if (infoTrigger > lastInfoTriggerRef.current) {
+      lastInfoTriggerRef.current = infoTrigger;
+      openCdInfoModal();
+    }
+  }, [infoTrigger, openCdInfoModal]);
+
+  const saveCdInfoModal = () => {
+    setAlbumTitle(cdInfoDraft.albumTitle);
+    setAlbumArtist(cdInfoDraft.albumArtist);
+    setGenre(cdInfoDraft.genre);
+    setYear(cdInfoDraft.year);
+    setCoverUrl(cdInfoDraft.coverUrl);
+    if (cdInfoDraft.coverUrl) {
+      onUpdateCdCover?.(cdDrive.discId, cdInfoDraft.coverUrl);
+    }
+    setIsCdInfoModalOpen(false);
+  };
+
+  const handleCoverFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        if (isCdInfoModalOpen) {
+          setCdInfoDraft((prev) => ({ ...prev, coverUrl: reader.result as string }));
+        } else {
+          setCoverUrl(reader.result);
+          onUpdateCdCover?.(cdDrive.discId, reader.result);
+          setRipMessage({ type: 'info', text: 'Album cover updated.' });
+        }
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handlePasteCoverFromClipboard = useCallback(async () => {
+    try {
+      let pastedDataUrl: string | null = null;
+      if (isTauri()) {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          const clipData = await invoke<string | null>('read_clipboard_native');
+          if (clipData) {
+            const trimmed = clipData.trim();
+            if (
+              trimmed.startsWith('data:image/') ||
+              trimmed.startsWith('http://') ||
+              trimmed.startsWith('https://')
+            ) {
+              pastedDataUrl = trimmed;
+            }
+          }
+        } catch {}
+      }
+
+      if (!pastedDataUrl && navigator.clipboard?.read) {
+        try {
+          const items = await navigator.clipboard.read();
+          for (const item of items) {
+            const imgType = item.types.find((t) => t.startsWith('image/'));
+            if (imgType) {
+              const blob = await item.getType(imgType);
+              pastedDataUrl = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result || ''));
+                reader.onerror = () => reject(new Error('Failed to read clipboard image'));
+                reader.readAsDataURL(blob);
+              });
+              break;
+            }
+          }
+        } catch {}
+      }
+
+      if (pastedDataUrl) {
+        if (isCdInfoModalOpen) {
+          setCdInfoDraft((prev) => ({ ...prev, coverUrl: pastedDataUrl! }));
+        } else {
+          setCoverUrl(pastedDataUrl);
+          onUpdateCdCover?.(cdDrive.discId, pastedDataUrl);
+          setRipMessage({ type: 'success', text: 'Album cover pasted from clipboard.' });
+        }
+      } else {
+        setRipMessage({ type: 'error', text: 'No image found in clipboard.' });
+      }
+    } catch {
+      setRipMessage({ type: 'error', text: 'Could not read image from clipboard.' });
+    }
+  }, [cdDrive.discId, isCdInfoModalOpen, onUpdateCdCover]);
+
+  const checkedCount = useMemo(() => rows.filter((r) => r.checked).length, [rows]);
+  const allChecked = rows.length > 0 && checkedCount === rows.length;
+
+  const toggleAllChecked = () => {
+    const target = !allChecked;
+    setRows((prev) => prev.map((r) => ({ ...r, checked: target })));
+  };
+
+  const toggleRowChecked = (trackNumber: number) => {
+    setRows((prev) =>
+      prev.map((r) => (r.trackNumber === trackNumber ? { ...r, checked: !r.checked } : r))
+    );
+  };
+
+  const updateRowField = (trackNumber: number, field: 'title' | 'artist', value: string) => {
+    setRows((prev) =>
+      prev.map((r) => (r.trackNumber === trackNumber ? { ...r, [field]: value } : r))
+    );
+  };
+
+  const ripFormat = appSettings.cdRipFormat || 'FLAC';
+  const rawBitrate = Number(appSettings.cdRipBitrate || '256') || 256;
+  const ripBitrate = ripFormat === 'AAC' ? Math.min(256, rawBitrate) : rawBitrate;
+  const ripDestDir = (appSettings.defaultMusicPath || '').trim();
+
+  const handleStartRip = async () => {
+    if (isRipping) return;
+    const selected = rows.filter((r) => r.checked);
+    if (selected.length === 0) {
+      setRipMessage({ type: 'error', text: 'Select at least one track to rip.' });
+      return;
+    }
+
+    setIsRipping(true);
+    setRipProgress(null);
+    setCompletedTracks(new Set());
+    setRipMessage(null);
+
+    const parsedYear = year.trim() ? parseInt(year.trim(), 10) : null;
+    try {
+      const result = await ripAudioCd({
+        drivePath: cdDrive.drivePath,
+        discId: cdDrive.discId,
+        album: albumTitle.trim() || 'Audio CD',
+        albumArtist: albumArtist.trim() || 'Unknown Artist',
+        year: parsedYear && Number.isFinite(parsedYear) ? parsedYear : null,
+        genre: genre.trim() || null,
+        coverUrl: coverUrl.trim() || null,
+        destDir: ripDestDir,
+        format: ripFormat,
+        bitrateKbps: ripBitrate,
+        ejectAfter: Boolean(appSettings.cdRipEjectAfter),
+        tracks: selected.map((r) => ({
+          trackNumber: r.trackNumber,
+          startSector: r.startSector,
+          endSector: r.endSector,
+          title: r.title.trim() || `Track ${r.trackNumber.toString().padStart(2, '0')}`,
+          artist: r.artist.trim() || albumArtist.trim() || 'Unknown Artist',
+          aiffPath: r.aiffPath ?? null,
+        })),
+      });
+
+      if (result.rippedFiles.length > 0) {
+        onRipComplete(result.rippedFiles);
+      }
+
+      if (result.cancelled) {
+        setRipMessage({
+          type: 'info',
+          text: `Ripping cancelled (${result.rippedFiles.length} ${result.rippedFiles.length === 1 ? 'track' : 'tracks'} saved).`,
+        });
+      } else if (result.errors.length > 0) {
+        setRipMessage({
+          type: 'error',
+          text: `Ripped ${result.rippedFiles.length} tracks with ${result.errors.length} error(s): ${result.errors[0]}`,
+        });
+      } else {
+        if (result.rippedFiles.length > 0) {
+          playCdRipCompleteChime();
+        }
+        setRipMessage({
+          type: 'success',
+          text: `Ripped ${result.rippedFiles.length} ${result.rippedFiles.length === 1 ? 'track' : 'tracks'} as ${ripFormat} and added to Library.`,
+        });
+      }
+    } catch (e: any) {
+      setRipMessage({
+        type: 'error',
+        text: typeof e === 'string' ? e : e?.message || 'Failed to rip Audio CD.',
+      });
+    } finally {
+      setIsRipping(false);
+    }
+  };
+
+  const handleCancelRip = async () => {
+    await cancelCdRip();
+  };
+
+  const handleRowPlay = (row: EditableTrackRow) => {
+    const cdTrackId = `cd-${cdDrive.discId}-${row.trackNumber}`;
+    if (currentTrack?.id === cdTrackId) {
+      onTogglePlayPause();
+      return;
+    }
+    const parsedYear = year.trim() ? parseInt(year.trim(), 10) : undefined;
+    onPlayCdTrack(
+      cdDrive,
+      row.trackNumber,
+      {
+        title: row.title.trim() || `Track ${row.trackNumber.toString().padStart(2, '0')}`,
+        artist: row.artist.trim() || albumArtist.trim() || 'Unknown Artist',
+        album: albumTitle.trim() || 'Audio CD',
+        genre: genre.trim() || 'Audio CD',
+        year: parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,
+        coverUrl: coverUrl.trim() || undefined,
+      },
+      rows.map((r) => ({
+        trackNumber: r.trackNumber,
+        title: r.title.trim() || `Track ${r.trackNumber.toString().padStart(2, '0')}`,
+        artist: r.artist.trim() || albumArtist.trim() || 'Unknown Artist',
+        startSector: r.startSector,
+        endSector: r.endSector,
+        durationSecs: r.durationSecs,
+        aiffPath: r.aiffPath ?? null,
+      }))
+    );
+  };
+
+  const handleBodyContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuWidth = 210;
+    const menuHeight = 160;
+    const x = Math.min(e.clientX, window.innerWidth - menuWidth - 8);
+    const y = Math.min(e.clientY, window.innerHeight - menuHeight - 8);
+    setColMenuPos(null);
+    setContextMenu({ x: Math.max(8, x), y: Math.max(8, y) });
+  };
+
+  const formatSummary =
+    ripFormat === 'FLAC' || ripFormat === 'WAV' ? ripFormat : `${ripFormat} ${ripBitrate}k`;
+
+  const density = appSettings.listViewDensity || 'normal';
+  const cellPy = density === 'compact' ? 'py-0.5' : density === 'cozy' ? 'py-1.5' : 'py-1';
+  const inputPy = density === 'compact' ? 'py-0' : density === 'cozy' ? 'py-1' : 'py-0.5';
+  const playBtnSize = density === 'compact' ? 'w-5 h-5' : density === 'cozy' ? 'w-7 h-7' : 'w-6 h-6';
+  const playIconSize = density === 'compact' ? 'w-2.5 h-2.5' : density === 'cozy' ? 'w-3.5 h-3.5' : 'w-3 h-3';
+  const rowTextClass = density === 'compact' ? 'text-[11px] leading-tight' : 'text-xs';
+
+  const inlineInputCls = `w-full px-1.5 ${inputPy} rounded border border-transparent focus:outline-none truncate ${rowTextClass} ${
+    isLight
+      ? 'bg-transparent hover:border-gray-300 focus:bg-white focus:border-blue-500 text-gray-800'
+      : 'bg-transparent hover:border-[#3a3a40] focus:bg-[#101012] focus:border-cyan-500 text-gray-200'
+  }`;
+
+  const totalTableWidth = useMemo(
+    () =>
+      visibleColumns.reduce(
+        (sum, id) => sum + (columnWidths[id] ?? CD_COLUMN_MAP[id].defaultWidth),
+        32 // column-picker button column
+      ),
+    [visibleColumns, columnWidths]
+  );
+
+  const renderCell = (colId: CdColumnId, row: EditableTrackRow) => {
+    const cdTrackId = `cd-${cdDrive.discId}-${row.trackNumber}`;
+    const isCurrent = currentTrack?.id === cdTrackId;
+    const isRowLoading = loadingTrackNumber === row.trackNumber;
+    const isActiveRipRow =
+      isRipping && ripProgress && ripProgress.trackNumber === row.trackNumber && !ripProgress.isComplete;
+    const isDone = completedTracks.has(row.trackNumber);
+
+    switch (colId) {
+      case 'play':
+        return (
+          <td key={colId} className={`px-1 ${cellPy} text-center`}>
+            <button
+              type="button"
+              onClick={() => handleRowPlay(row)}
+              disabled={isRowLoading}
+              title={
+                isRowLoading
+                  ? 'Reading track from CD…'
+                  : isCurrent && isPlaying
+                  ? 'Pause'
+                  : 'Play directly from CD'
+              }
+              className={`${playBtnSize} rounded-full inline-flex items-center justify-center transition-colors cursor-pointer ${
+                isCurrent
+                  ? isLight
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-cyan-500 text-black'
+                  : isLight
+                  ? 'bg-gray-200/80 hover:bg-blue-500 hover:text-white text-gray-700'
+                  : 'bg-[#26262a] hover:bg-cyan-500 hover:text-black text-gray-300'
+              }`}
+            >
+              {isRowLoading ? (
+                <Loader2 className={`${playIconSize} animate-spin`} />
+              ) : isCurrent && isPlaying ? (
+                <Pause className={`${playIconSize} fill-current`} />
+              ) : (
+                <Play className={`${playIconSize} fill-current ml-0.5`} />
+              )}
+            </button>
+          </td>
+        );
+      case 'check':
+        return (
+          <td key={colId} className={`px-1 ${cellPy} text-center`}>
+            <input
+              type="checkbox"
+              checked={row.checked}
+              disabled={isRipping}
+              onChange={() => toggleRowChecked(row.trackNumber)}
+              className="accent-blue-600 cursor-pointer align-middle"
+            />
+          </td>
+        );
+      case 'trackNumber':
+        return (
+          <td key={colId} className={`px-1.5 ${cellPy} text-center font-mono ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+            {row.trackNumber}
+          </td>
+        );
+      case 'title':
+        return (
+          <td key={colId} className={`px-1 ${cellPy}`}>
+            <input
+              type="text"
+              value={row.title}
+              disabled={isRipping}
+              onChange={(e) => updateRowField(row.trackNumber, 'title', e.target.value)}
+              className={`${inlineInputCls} font-medium`}
+            />
+          </td>
+        );
+      case 'time':
+        return (
+          <td key={colId} className={`px-2 ${cellPy} text-right font-mono ${isLight ? 'text-gray-600' : 'text-gray-400'}`}>
+            {formatDuration(row.durationSecs)}
+          </td>
+        );
+      case 'artist':
+        return (
+          <td key={colId} className={`px-1 ${cellPy}`}>
+            <input
+              type="text"
+              value={row.artist}
+              disabled={isRipping}
+              placeholder={albumArtist || 'Unknown Artist'}
+              onChange={(e) => updateRowField(row.trackNumber, 'artist', e.target.value)}
+              className={inlineInputCls}
+            />
+          </td>
+        );
+      case 'albumTitle':
+        return (
+          <td key={colId} className={`px-1 ${cellPy}`}>
+            <input
+              type="text"
+              value={albumTitle}
+              disabled={isRipping}
+              placeholder="Audio CD"
+              onChange={(e) => setAlbumTitle(e.target.value)}
+              className={inlineInputCls}
+            />
+          </td>
+        );
+      case 'albumArtist':
+        return (
+          <td key={colId} className={`px-1 ${cellPy}`}>
+            <input
+              type="text"
+              value={albumArtist}
+              disabled={isRipping}
+              placeholder="Unknown Artist"
+              onChange={(e) => setAlbumArtist(e.target.value)}
+              className={inlineInputCls}
+            />
+          </td>
+        );
+      case 'genre':
+        return (
+          <td key={colId} className={`px-1 ${cellPy}`}>
+            <input
+              type="text"
+              value={genre}
+              disabled={isRipping}
+              placeholder="Genre"
+              onChange={(e) => setGenre(e.target.value)}
+              className={inlineInputCls}
+            />
+          </td>
+        );
+      case 'year':
+        return (
+          <td key={colId} className={`px-1 ${cellPy}`}>
+            <input
+              type="text"
+              value={year}
+              disabled={isRipping}
+              placeholder="YYYY"
+              onChange={(e) => setYear(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))}
+              className={`${inlineInputCls} font-mono`}
+            />
+          </td>
+        );
+      case 'status':
+        return (
+          <td key={colId} className={`px-2 ${cellPy} text-right whitespace-nowrap overflow-hidden`}>
+            {isDone ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-500">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Done
+              </span>
+            ) : isActiveRipRow ? (
+              <span className={`inline-flex items-center gap-1 text-[11px] font-mono ${isLight ? 'text-blue-600' : 'text-cyan-400'}`}>
+                <Loader2 className="w-3 h-3 animate-spin" />
+                {ripProgress.trackPercent}%
+              </span>
+            ) : isRowLoading ? (
+              <span className={`text-[11px] ${isLight ? 'text-blue-600' : 'text-cyan-400'}`}>
+                Reading…
+              </span>
+            ) : isCurrent ? (
+              <span className={`inline-flex items-center gap-1 text-[11px] font-medium ${isLight ? 'text-blue-600' : 'text-cyan-400'}`}>
+                <Music className="w-3 h-3" />
+                {isPlaying ? 'Playing' : 'Paused'}
+              </span>
+            ) : (
+              <span className={`text-[10px] ${isLight ? 'text-gray-400' : 'text-gray-600'}`}>
+                {row.checked ? 'Ready' : 'Skipped'}
+              </span>
+            )}
+          </td>
+        );
+    }
+  };
+
+  return (
+    <div
+      onContextMenu={handleBodyContextMenu}
+      className={`flex-1 flex flex-col min-h-0 overflow-hidden select-none relative ${
+        isLight ? 'bg-white text-gray-800' : 'bg-[#121212] text-gray-200'
+      }`}
+    >
+      <input
+        ref={coverInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleCoverFileChange}
+        className="hidden"
+      />
+
+      {/* Slim iTunes-style Top Strip: Get Music Info on Left, Ripping Status in Center, Rip Settings + Rip on Right */}
+      <div
+        className={`px-4 py-2 border-b shrink-0 flex items-center justify-between gap-3 ${
+          isLight
+            ? 'bg-gradient-to-b from-[#f7f8fa] to-[#ebedf0] border-gray-300'
+            : 'bg-[#1a1a1d] border-[#2a2a2e]'
+        }`}
+      >
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleLookupMetadata()}
+            disabled={isLookingUp || isRipping}
+            className={`px-2.5 py-1 rounded-md border text-[11px] font-medium flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:opacity-40 ${
+              isLight
+                ? 'bg-white hover:bg-gray-100 border-gray-300 text-gray-700'
+                : 'bg-[#252529] hover:bg-[#303036] border-[#3a3a40] text-gray-200'
+            }`}
+            title="Look up CD track names and album info from MusicBrainz"
+          >
+            {isLookingUp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+            <span>{isLookingUp ? 'Looking up…' : 'Get Music Info'}</span>
+          </button>
+
+          {lookupReleases.length > 1 && !isRipping && (
+            <select
+              value={selectedReleaseIdx}
+              onChange={(e) => {
+                const idx = Number(e.target.value);
+                setSelectedReleaseIdx(idx);
+                if (lookupReleases[idx]) applyRelease(lookupReleases[idx]);
+              }}
+              title="Multiple MusicBrainz releases matched this disc"
+              className={`px-2 py-1 rounded-md border text-[11px] outline-none max-w-[180px] ${
+                isLight
+                  ? 'bg-white border-gray-300 text-gray-800'
+                  : 'bg-[#121214] border-[#3a3a40] text-gray-200'
+              }`}
+            >
+              {lookupReleases.map((rel, idx) => (
+                <option key={rel.mbid || idx} value={idx}>
+                  {rel.title} {rel.year ? `(${rel.year})` : ''}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        {/* Center: Live Ripping Progress or Compact Status Pill */}
+        <div className="flex-1 min-w-0 flex items-center justify-center px-2">
+          {isRipping && ripProgress ? (
+            <div
+              className={`w-full max-w-md px-3 py-1 rounded-md border flex items-center gap-2.5 text-[11px] ${
+                isLight
+                  ? 'bg-blue-50/90 border-blue-200 text-blue-900'
+                  : 'bg-cyan-950/35 border-cyan-900/60 text-cyan-200'
+              }`}
+            >
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <span className="truncate font-medium">
+                {ripProgress.currentIndex}/{ripProgress.totalTracks}: {ripProgress.trackTitle}
+              </span>
+              <div className={`w-24 shrink-0 h-1.5 rounded-full overflow-hidden ${isLight ? 'bg-blue-200' : 'bg-[#2a2a2e]'}`}>
+                <div
+                  className={`h-full transition-all duration-150 ${isLight ? 'bg-blue-600' : 'bg-cyan-500'}`}
+                  style={{ width: `${Math.min(100, Math.max(2, ripProgress.trackPercent))}%` }}
+                />
+              </div>
+              <span className="font-mono shrink-0 text-[10px] capitalize">
+                {ripProgress.phase} {ripProgress.trackPercent}%
+              </span>
+            </div>
+          ) : ripMessage ? (
+            <div
+              className={`max-w-lg px-2.5 py-1 rounded-md border flex items-center gap-1.5 text-[11px] truncate ${
+                ripMessage.type === 'success'
+                  ? isLight
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-emerald-950/35 border-emerald-900/60 text-emerald-300'
+                  : ripMessage.type === 'error'
+                  ? isLight
+                    ? 'bg-red-50 border-red-200 text-red-800'
+                    : 'bg-red-950/35 border-red-900/60 text-red-300'
+                  : isLight
+                  ? 'bg-blue-50 border-blue-200 text-blue-800'
+                  : 'bg-blue-950/35 border-blue-900/60 text-blue-300'
+              }`}
+            >
+              {ripMessage.type === 'success' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="truncate">{ripMessage.text}</span>
+              <button
+                type="button"
+                onClick={() => setRipMessage(null)}
+                className="opacity-70 hover:opacity-100 text-[10px] pl-1 shrink-0 cursor-pointer"
+                title="Dismiss"
+              >
+                ✕
+              </button>
+            </div>
+          ) : lookupError ? (
+            <div
+              className={`max-w-lg px-2.5 py-1 rounded-md border flex items-center gap-1.5 text-[11px] truncate ${
+                isLight
+                  ? 'bg-amber-50 border-amber-200 text-amber-800'
+                  : 'bg-amber-950/35 border-amber-900/60 text-amber-300'
+              }`}
+            >
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{lookupError}</span>
+              <button
+                type="button"
+                onClick={() => setLookupError(null)}
+                className="opacity-70 hover:opacity-100 text-[10px] pl-1 shrink-0 cursor-pointer"
+                title="Dismiss"
+              >
+                ✕
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenCdSettings}
+            disabled={isRipping}
+            className={`px-2.5 py-1 rounded-md border text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 ${
+              isLight
+                ? 'bg-white hover:bg-gray-100 border-gray-300 text-gray-700'
+                : 'bg-[#252529] hover:bg-[#303036] border-[#3a3a40] text-gray-200'
+            }`}
+            title="Configure CD rip format, bitrate, and destination folder"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span>Rip Settings</span>
+          </button>
+
+          {!isRipping ? (
+            <button
+              type="button"
+              onClick={handleStartRip}
+              disabled={checkedCount === 0}
+              className={`px-3 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                isLight
+                  ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                  : 'bg-cyan-600 hover:bg-cyan-500 text-white'
+              }`}
+              title={`Rip ${checkedCount} checked tracks as ${formatSummary}`}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Rip ({checkedCount}) · {formatSummary}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleCancelRip}
+              className="px-3 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white shadow-sm cursor-pointer"
+            >
+              <XCircle className="w-3.5 h-3.5" />
+              <span>Cancel</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Full-Height Customizable Track List Table */}
+      <div
+        ref={tableContainerRef}
+        onMouseDown={handleCdTableMouseDown}
+        className="flex-1 min-h-0 overflow-auto relative"
+      >
+        {selectionBox && typeof document !== 'undefined' && createPortal(
+          <div
+            className="fixed pointer-events-none z-50 border border-blue-500/80 bg-blue-500/20 dark:bg-cyan-400/20 dark:border-cyan-400/80 rounded-[2px] shadow-sm backdrop-blur-[1px]"
+            style={{
+              left: `${Math.min(selectionBox.startX, selectionBox.currentX)}px`,
+              top: `${Math.min(selectionBox.startY, selectionBox.currentY)}px`,
+              width: `${Math.abs(selectionBox.currentX - selectionBox.startX)}px`,
+              height: `${Math.abs(selectionBox.currentY - selectionBox.startY)}px`,
+            }}
+          />,
+          document.body
+        )}
+        <table
+          className={`table-fixed text-left border-collapse ${rowTextClass}`}
+          style={{ width: `max(100%, ${totalTableWidth}px)` }}
+        >
+          <colgroup>
+            {visibleColumns.map((colId) => (
+              <col
+                key={colId}
+                style={{ width: `${columnWidths[colId] ?? CD_COLUMN_MAP[colId].defaultWidth}px` }}
+              />
+            ))}
+            <col />
+          </colgroup>
+          <thead
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              openColumnMenuAt(e.clientX, e.clientY);
+            }}
+            className={`sticky top-0 z-10 border-b text-[11px] font-semibold ${
+              isLight
+                ? 'bg-[#e8ecf2] border-gray-300 text-gray-600'
+                : 'bg-[#1a1a1d] border-[#2a2a2e] text-gray-400'
+            }`}
+          >
+            <tr>
+              {visibleColumns.map((colId) => {
+                const col = CD_COLUMN_MAP[colId];
+                const isOverBefore = dragOverCol?.id === colId && dragOverCol.side === 'before';
+                const isOverAfter = dragOverCol?.id === colId && dragOverCol.side === 'after';
+                const alignCls =
+                  col.align === 'center'
+                    ? 'text-center'
+                    : col.align === 'right'
+                    ? 'text-right'
+                    : 'text-left';
+
+                return (
+                  <th
+                    key={colId}
+                    draggable={!isResizingCol}
+                    onDragStart={(e) => {
+                      if (isResizingColRef.current || (e.target as HTMLElement).closest('.cd-col-resizer')) {
+                        e.preventDefault();
+                        return;
+                      }
+                      setDraggingCol(colId);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', colId);
+                    }}
+                    onDragOver={(e) => {
+                      if (!draggingCol || draggingCol === colId) return;
+                      e.preventDefault();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const side = e.clientX - rect.left < rect.width / 2 ? 'before' : 'after';
+                      setDragOverCol({ id: colId, side });
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverCol?.id === colId) setDragOverCol(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggingCol && draggingCol !== colId && dragOverCol) {
+                        reorderColumns(draggingCol, colId, dragOverCol.side);
+                      }
+                      setDraggingCol(null);
+                      setDragOverCol(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingCol(null);
+                      setDragOverCol(null);
+                    }}
+                    className={`relative px-2 py-1.5 select-none truncate cursor-grab active:cursor-grabbing border-r ${
+                      isLight ? 'border-gray-300/70' : 'border-white/[0.06]'
+                    } ${alignCls} ${
+                      draggingCol === colId ? 'opacity-40' : ''
+                    } ${
+                      isOverBefore
+                        ? isLight
+                          ? 'border-l-2 border-l-blue-600'
+                          : 'border-l-2 border-l-cyan-400'
+                        : ''
+                    } ${
+                      isOverAfter
+                        ? isLight
+                          ? 'border-r-2 border-r-blue-600'
+                          : 'border-r-2 border-r-cyan-400'
+                        : ''
+                    }`}
+                    title="Drag to reorder column · Drag right edge to resize · Right-click to show/hide columns"
+                  >
+                    {colId === 'check' ? (
+                      <input
+                        type="checkbox"
+                        checked={allChecked}
+                        disabled={isRipping}
+                        onChange={toggleAllChecked}
+                        onClick={(e) => e.stopPropagation()}
+                        className="accent-blue-600 cursor-pointer align-middle"
+                        title="Select / deselect all tracks"
+                      />
+                    ) : (
+                      <span className="truncate">{col.label}</span>
+                    )}
+
+                    {/* Column Resize Handle */}
+                    <div
+                      onMouseDown={(e) => handleResizeStart(e, colId)}
+                      onDragStart={(e) => e.preventDefault()}
+                      onClick={(e) => e.stopPropagation()}
+                      draggable={false}
+                      className={`cd-col-resizer absolute top-0 -right-1 w-2.5 h-full z-30 cursor-col-resize transition-colors ${
+                        isLight ? 'hover:bg-blue-500/60' : 'hover:bg-cyan-400/60'
+                      }`}
+                      title="Drag to resize column"
+                    />
+                  </th>
+                );
+              })}
+
+              {/* Column Customizer Button */}
+              <th className="min-w-[32px] px-1 py-1.5 text-right">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    openColumnMenuAt(rect.right - 210, rect.bottom + 4);
+                  }}
+                  title="Customize columns (show/hide, reset)"
+                  className={`p-1 rounded transition-colors cursor-pointer ${
+                    isLight ? 'hover:bg-black/10 text-gray-600' : 'hover:bg-white/10 text-gray-400'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                </button>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, index) => {
+              const cdTrackId = `cd-${cdDrive.discId}-${row.trackNumber}`;
+              const isCurrent = currentTrack?.id === cdTrackId;
+              const isRowSelected = selectedTrackNums.includes(row.trackNumber);
+
+              return (
+                <tr
+                  key={row.trackNumber}
+                  data-cd-track={row.trackNumber}
+                  onClick={(e) => handleCdRowClick(row.trackNumber, e)}
+                  onDoubleClick={() => handleRowPlay(row)}
+                  className={`border-b transition-colors ${
+                    isRowSelected
+                      ? isLight
+                        ? 'bg-blue-500/20 border-blue-300/80'
+                        : 'bg-cyan-500/20 border-cyan-700/50'
+                      : isCurrent
+                      ? isLight
+                        ? 'bg-blue-100/80 border-blue-200'
+                        : 'bg-cyan-950/35 border-cyan-900/40'
+                      : index % 2 === 1
+                      ? isLight
+                        ? 'bg-[#f4f7fb] border-gray-200/70 hover:bg-blue-50/70'
+                        : 'bg-white/[0.025] border-[#222226] hover:bg-white/[0.05]'
+                      : isLight
+                      ? 'bg-white border-gray-200/70 hover:bg-blue-50/70'
+                      : 'bg-transparent border-[#222226] hover:bg-white/[0.05]'
+                  }`}
+                >
+                  {visibleColumns.map((colId) => renderCell(colId, row))}
+                  <td className="w-8" />
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Column Customizer Popover (Header Right-Click or Sliders Button) */}
+      {colMenuPos && (
+        <div
+          ref={colMenuRef}
+          style={{ left: `${colMenuPos.x}px`, top: `${colMenuPos.y}px` }}
+          className={`fixed z-[85] w-52 py-1.5 rounded-lg shadow-2xl border text-xs ${
+            isLight
+              ? 'bg-white/95 border-gray-300 text-gray-800 backdrop-blur-md'
+              : 'bg-[#222226]/95 border-[#3a3a40] text-gray-200 backdrop-blur-md'
+          }`}
+        >
+          <div
+            className={`px-3 py-1 mb-1 border-b text-[10px] font-bold uppercase tracking-wider ${
+              isLight ? 'border-gray-200 text-gray-500' : 'border-white/10 text-gray-400'
+            }`}
+          >
+            Audio CD Columns
+          </div>
+
+          {CD_COLUMNS.map((col) => {
+            const checked = visibleColumns.includes(col.id);
+            return (
+              <label
+                key={col.id}
+                className={`w-full px-3 py-1 flex items-center gap-2.5 cursor-pointer transition-colors ${
+                  col.required ? 'opacity-60 cursor-not-allowed' : ''
+                } ${
+                  isLight ? 'hover:bg-blue-50' : 'hover:bg-white/5'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={col.required}
+                  onChange={() => toggleColumnVisibility(col.id)}
+                  className="accent-blue-600"
+                />
+                <span>{col.label}</span>
+              </label>
+            );
+          })}
+
+          <div className={`my-1 border-t ${isLight ? 'border-gray-200' : 'border-white/10'}`} />
+
+          <button
+            type="button"
+            onClick={() => {
+              resetColumns();
+              setColMenuPos(null);
+            }}
+            className={`w-full px-3 py-1.5 flex items-center gap-2 text-left transition-colors ${
+              isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-cyan-600 hover:text-white'
+            }`}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset Columns</span>
+          </button>
+        </div>
+      )}
+
+      {/* CD-Only Right-Click Context Menu */}
+      {contextMenu && (
+        <div
+          ref={contextMenuRef}
+          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+          className={`fixed z-[80] w-52 py-1.5 rounded-lg shadow-2xl border text-xs ${
+            isLight
+              ? 'bg-white/95 border-gray-300 text-gray-800 backdrop-blur-md'
+              : 'bg-[#222226]/95 border-[#3a3a40] text-gray-200 backdrop-blur-md'
+          }`}
+        >
+          <div
+            className={`px-3 py-1 mb-1 border-b text-[10px] font-bold uppercase tracking-wider ${
+              isLight ? 'border-gray-200 text-gray-500' : 'border-white/10 text-gray-400'
+            }`}
+          >
+            Audio CD
+          </div>
+
+          <button
+            type="button"
+            disabled={isRipping}
+            onClick={() => {
+              setContextMenu(null);
+              openCdInfoModal();
+            }}
+            className={`w-full px-3 py-1.5 flex items-center gap-2.5 text-left transition-colors disabled:opacity-40 ${
+              isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-cyan-600 hover:text-white'
+            }`}
+          >
+            <Info className="w-3.5 h-3.5" />
+            <span>Get Info</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isLookingUp || isRipping}
+            onClick={() => {
+              setContextMenu(null);
+              void handleLookupMetadata();
+            }}
+            className={`w-full px-3 py-1.5 flex items-center gap-2.5 text-left transition-colors disabled:opacity-40 ${
+              isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-cyan-600 hover:text-white'
+            }`}
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span>Get CD Track Names</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isRipping}
+            onClick={() => {
+              setContextMenu(null);
+              coverInputRef.current?.click();
+            }}
+            className={`w-full px-3 py-1.5 flex items-center gap-2.5 text-left transition-colors disabled:opacity-40 ${
+              isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-cyan-600 hover:text-white'
+            }`}
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            <span>Set Album Cover…</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isRipping}
+            onClick={() => {
+              setContextMenu(null);
+              void handlePasteCoverFromClipboard();
+            }}
+            className={`w-full px-3 py-1.5 flex items-center gap-2.5 text-left transition-colors disabled:opacity-40 ${
+              isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-cyan-600 hover:text-white'
+            }`}
+          >
+            <ClipboardPaste className="w-3.5 h-3.5" />
+            <span>Paste Album Cover</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isRipping}
+            onClick={() => {
+              setContextMenu(null);
+              onOpenCdSettings();
+            }}
+            className={`w-full px-3 py-1.5 flex items-center gap-2.5 text-left transition-colors disabled:opacity-40 ${
+              isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-cyan-600 hover:text-white'
+            }`}
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span>Rip Settings…</span>
+          </button>
+
+          {selectedTrackNums.length > 0 && (
+            <>
+              <div className={`my-1 border-t ${isLight ? 'border-gray-200' : 'border-white/10'}`} />
+              <button
+                type="button"
+                disabled={isRipping}
+                onClick={() => {
+                  setCheckedForSelected(true);
+                  setContextMenu(null);
+                }}
+                className={`w-full px-3 py-1.5 flex items-center gap-2.5 text-left transition-colors disabled:opacity-40 ${
+                  isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-cyan-600 hover:text-white'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Check Selected ({selectedTrackNums.length})</span>
+              </button>
+              <button
+                type="button"
+                disabled={isRipping}
+                onClick={() => {
+                  setCheckedForSelected(false);
+                  setContextMenu(null);
+                }}
+                className={`w-full px-3 py-1.5 flex items-center gap-2.5 text-left transition-colors disabled:opacity-40 ${
+                  isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-cyan-600 hover:text-white'
+                }`}
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                <span>Uncheck Selected ({selectedTrackNums.length})</span>
+              </button>
+            </>
+          )}
+
+          <div className={`my-1 border-t ${isLight ? 'border-gray-200' : 'border-white/10'}`} />
+
+          <button
+            type="button"
+            disabled={isRipping}
+            onClick={() => {
+              setContextMenu(null);
+              onEjectCd(cdDrive.drivePath);
+            }}
+            className={`w-full px-3 py-1.5 flex items-center gap-2.5 text-left transition-colors disabled:opacity-40 ${
+              isLight ? 'hover:bg-red-600 hover:text-white text-red-600' : 'hover:bg-red-600 hover:text-white text-red-400'
+            }`}
+          >
+            <ArrowUpFromLine className="w-3.5 h-3.5" />
+            <span>Eject Audio CD</span>
+          </button>
+        </div>
+      )}
+
+      {/* Manual CD "Get Info" Dialog */}
+      {isCdInfoModalOpen && (
+        <div
+          className="fixed inset-0 z-[90] bg-black/65 flex items-center justify-center p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setIsCdInfoModalOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="CD Info"
+            className={`w-full max-w-[440px] rounded-xl shadow-2xl border overflow-hidden text-xs ${
+              isLight
+                ? 'bg-[#f6f6f6] border-gray-300 text-gray-800'
+                : 'bg-[#1c1c1e] border-[#333] text-gray-200'
+            }`}
+          >
+            <div
+              className={`px-4 py-2.5 border-b flex items-center justify-between ${
+                isLight ? 'bg-[#ebebeb] border-gray-300' : 'bg-[#242428] border-[#333]'
+              }`}
+            >
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <Disc className={`w-4 h-4 ${isLight ? 'text-blue-600' : 'text-cyan-400'}`} />
+                <span>CD Info</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCdInfoModalOpen(false)}
+                className={`p-1 rounded transition-colors ${
+                  isLight ? 'hover:bg-black/10 text-gray-500' : 'hover:bg-white/10 text-gray-400'
+                }`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3">
+              {/* Apple iTunes Album Search */}
+              <div
+                className={`p-2.5 rounded-lg border space-y-2 ${
+                  isLight ? 'bg-white border-gray-300' : 'bg-[#151518] border-[#303036]'
+                }`}
+              >
+                <label className="block font-semibold text-[11px]">
+                  Search Apple iTunes (Album or Artist)
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={itunesQuery}
+                    onChange={(e) => setItunesQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSearchItunes();
+                      }
+                    }}
+                    placeholder="e.g. Eraserheads Ultraelectromagneticpop"
+                    className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-md border outline-none text-xs ${
+                      isLight
+                        ? 'bg-gray-50 border-gray-300 focus:border-blue-500'
+                        : 'bg-[#101012] border-[#3a3a40] focus:border-cyan-500'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    disabled={isSearchingItunes || !itunesQuery.trim()}
+                    onClick={() => void handleSearchItunes()}
+                    className={`px-3 py-1.5 rounded-md text-[11px] font-semibold text-white flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40 ${
+                      isLight ? 'bg-blue-600 hover:bg-blue-700' : 'bg-cyan-600 hover:bg-cyan-500'
+                    }`}
+                  >
+                    {isSearchingItunes ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                    <span>Search</span>
+                  </button>
+                </div>
+
+                {itunesSearchError && (
+                  <p className="text-[11px] text-amber-500">{itunesSearchError}</p>
+                )}
+
+                {itunesResults.length > 0 && (
+                  <div className="max-h-44 overflow-y-auto space-y-1 pt-1">
+                    {itunesResults.map((alb) => {
+                      const exactMatch = alb.trackCount === rows.length;
+                      const isApplying = applyingItunesId === alb.collectionId;
+                      return (
+                        <button
+                          key={alb.collectionId}
+                          type="button"
+                          disabled={applyingItunesId !== null}
+                          onClick={() => void handleApplyItunesAlbum(alb)}
+                          className={`w-full p-1.5 rounded-md border flex items-center gap-2.5 text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                            isLight
+                              ? 'bg-gray-50 hover:bg-blue-50 border-gray-200 hover:border-blue-300'
+                              : 'bg-[#1c1c20] hover:bg-cyan-950/40 border-[#2e2e34] hover:border-cyan-700'
+                          }`}
+                        >
+                          {alb.artworkUrl ? (
+                            <img
+                              src={alb.artworkUrl}
+                              alt=""
+                              className="w-9 h-9 rounded object-cover shrink-0"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded bg-black/20 flex items-center justify-center shrink-0">
+                              <Disc className="w-4 h-4 opacity-50" />
+                            </div>
+                          )}
+                          <div className="flex-1 min-w-0">
+                            <div className="font-semibold truncate text-[11px]">{alb.title}</div>
+                            <div className={`text-[10px] truncate ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+                              {alb.artist} {alb.year ? `· ${alb.year}` : ''} {alb.genre ? `· ${alb.genre}` : ''}
+                            </div>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            {isApplying ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-500" />
+                            ) : (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                                  exactMatch
+                                    ? 'bg-emerald-500/20 text-emerald-500 font-semibold'
+                                    : isLight
+                                    ? 'bg-gray-200 text-gray-600'
+                                    : 'bg-white/10 text-gray-400'
+                                }`}
+                              >
+                                {alb.trackCount} trk
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-start gap-4">
+                <div className="flex flex-col items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => coverInputRef.current?.click()}
+                    title="Click to select album artwork"
+                    className={`group relative w-20 h-20 rounded-lg border overflow-hidden shrink-0 flex items-center justify-center cursor-pointer ${
+                      isLight
+                        ? 'bg-slate-200 border-gray-300'
+                        : 'bg-[#27272c] border-[#3a3a40]'
+                    }`}
+                  >
+                    {cdInfoDraft.coverUrl ? (
+                      <img
+                        src={resolveNativeCoverUrlSync(cdInfoDraft.coverUrl) || cdInfoDraft.coverUrl}
+                        alt="Album Cover"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <Disc className={`w-9 h-9 ${isLight ? 'text-blue-500/80' : 'text-cyan-400/80'}`} />
+                    )}
+                    <div className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[10px] font-medium">
+                      Browse
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handlePasteCoverFromClipboard()}
+                    className={`w-20 px-1.5 py-1 rounded border text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer ${
+                      isLight
+                        ? 'bg-white hover:bg-gray-100 border-gray-300 text-gray-700'
+                        : 'bg-[#27272c] hover:bg-[#33333a] border-[#3a3a40] text-gray-200'
+                    }`}
+                    title="Paste album cover from clipboard"
+                  >
+                    <ClipboardPaste className="w-3 h-3" />
+                    <span>Paste</span>
+                  </button>
+                </div>
+
+                <div className="flex-1 space-y-2">
+                  <div>
+                    <label className="block font-semibold text-[11px] mb-0.5">Album Title</label>
+                    <input
+                      type="text"
+                      value={cdInfoDraft.albumTitle}
+                      onChange={(e) => setCdInfoDraft((prev) => ({ ...prev, albumTitle: e.target.value }))}
+                      placeholder="Audio CD"
+                      className={`w-full px-2.5 py-1.5 rounded-md border outline-none ${
+                        isLight
+                          ? 'bg-white border-gray-300 focus:border-blue-500'
+                          : 'bg-[#121214] border-[#3a3a40] focus:border-cyan-500'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[11px] mb-0.5">Album Artist</label>
+                    <input
+                      type="text"
+                      value={cdInfoDraft.albumArtist}
+                      onChange={(e) => setCdInfoDraft((prev) => ({ ...prev, albumArtist: e.target.value }))}
+                      placeholder="Unknown Artist"
+                      className={`w-full px-2.5 py-1.5 rounded-md border outline-none ${
+                        isLight
+                          ? 'bg-white border-gray-300 focus:border-blue-500'
+                          : 'bg-[#121214] border-[#3a3a40] focus:border-cyan-500'
+                      }`}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="col-span-2">
+                  <label className="block font-semibold text-[11px] mb-0.5">Genre</label>
+                  <input
+                    type="text"
+                    value={cdInfoDraft.genre}
+                    onChange={(e) => setCdInfoDraft((prev) => ({ ...prev, genre: e.target.value }))}
+                    placeholder="e.g. Rock, Pop, Jazz"
+                    className={`w-full px-2.5 py-1.5 rounded-md border outline-none ${
+                      isLight
+                        ? 'bg-white border-gray-300 focus:border-blue-500'
+                        : 'bg-[#121214] border-[#3a3a40] focus:border-cyan-500'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[11px] mb-0.5">Year</label>
+                  <input
+                    type="text"
+                    value={cdInfoDraft.year}
+                    onChange={(e) =>
+                      setCdInfoDraft((prev) => ({
+                        ...prev,
+                        year: e.target.value.replace(/[^0-9]/g, '').slice(0, 4),
+                      }))
+                    }
+                    placeholder="YYYY"
+                    className={`w-full px-2.5 py-1.5 rounded-md border outline-none font-mono ${
+                      isLight
+                        ? 'bg-white border-gray-300 focus:border-blue-500'
+                        : 'bg-[#121214] border-[#3a3a40] focus:border-cyan-500'
+                    }`}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div
+              className={`px-4 py-2.5 border-t flex items-center justify-end gap-2 ${
+                isLight ? 'bg-[#ebebeb] border-gray-300' : 'bg-[#242428] border-[#333]'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setIsCdInfoModalOpen(false)}
+                className={`px-3 py-1.5 rounded-md border text-xs font-medium cursor-pointer ${
+                  isLight
+                    ? 'bg-white hover:bg-gray-100 border-gray-300 text-gray-700'
+                    : 'bg-[#2a2a2e] hover:bg-[#34343a] border-[#444] text-gray-200'
+                }`}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={saveCdInfoModal}
+                className={`px-4 py-1.5 rounded-md text-xs font-semibold text-white cursor-pointer ${
+                  isLight ? 'bg-blue-600 hover:bg-blue-700' : 'bg-cyan-600 hover:bg-cyan-500'
+                }`}
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

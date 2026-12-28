@@ -2404,6 +2404,8 @@ pub fn detect_device_category(
 const DRIVE_REMOVABLE: u32 = 2;
 #[cfg(target_os = "windows")]
 const DRIVE_FIXED: u32 = 3;
+#[cfg(target_os = "windows")]
+const DRIVE_CDROM: u32 = 5;
 
 #[cfg(target_os = "windows")]
 fn is_drive_on_removable_or_usb_bus(drive_path: &str) -> bool {
@@ -2485,6 +2487,38 @@ fn is_drive_on_removable_or_usb_bus(drive_path: &str) -> bool {
     false
 }
 
+/// Fast probe (stops on first match, max depth 3) to distinguish an MP3 / Audio Data CD
+/// from an empty optical drive, blank CD-R, software DVD, or pressed Audio CD (`.cda` only).
+#[cfg(target_os = "windows")]
+fn has_data_audio_files(dir: &Path, depth: usize) -> bool {
+    if depth > 3 {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    const AUDIO_EXTS: &[&str] = &["mp3", "m4a", "flac", "wav", "aac", "ogg", "wma", "aiff"];
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten().take(128) {
+        let path = entry.path();
+        if path.is_file() {
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                if AUDIO_EXTS.iter().any(|&a| ext.eq_ignore_ascii_case(a)) {
+                    return true;
+                }
+            }
+        } else if path.is_dir() && depth < 3 {
+            subdirs.push(path);
+        }
+    }
+    for sub in subdirs.into_iter().take(16) {
+        if has_data_audio_files(&sub, depth + 1) {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(target_os = "windows")]
 pub fn list_connected_devices_native() -> Vec<Mp3Device> {
     if SYNC_IN_PROGRESS.load(Ordering::Relaxed) {
@@ -2526,22 +2560,30 @@ pub fn list_connected_devices_native() -> Vec<Mp3Device> {
             let drive_path = OsString::from_wide(drive_chars).to_string_lossy().to_string();
             let root_path = Path::new(&drive_path);
 
-            let is_ipod = root_path.join("iPod_Control").exists();
-            let is_android = root_path.join("Android").exists();
-            let has_audio_folder = root_path.join("Music").exists()
-                || root_path.join("Audio").exists()
-                || root_path.join("MP3").exists()
-                || root_path.join(".is_audio_player").exists();
+            let is_optical_drive = drive_type == DRIVE_CDROM;
+            // For optical drives, ONLY include MP3 / Audio Data CDs (discs with real .mp3/.flac/.m4a files).
+            // Pressed Audio CDs (.cda only), blank CD-Rs, and empty trays are skipped here.
+            if is_optical_drive && !has_data_audio_files(root_path, 0) {
+                continue;
+            }
+
+            let is_ipod = !is_optical_drive && root_path.join("iPod_Control").exists();
+            let is_android = !is_optical_drive && root_path.join("Android").exists();
+            let has_audio_folder = !is_optical_drive
+                && (root_path.join("Music").exists()
+                    || root_path.join("Audio").exists()
+                    || root_path.join("MP3").exists()
+                    || root_path.join(".is_audio_player").exists());
 
             let is_system_drive = std::env::var("SystemDrive")
                 .map(|sd| drive_path.starts_with(&sd))
                 .unwrap_or_else(|_| drive_path.starts_with("C:") || drive_path.starts_with("c:"));
 
             let is_removable = drive_type == DRIVE_REMOVABLE;
-            let is_usb_bus = !is_system_drive && is_drive_on_removable_or_usb_bus(&drive_path);
+            let is_usb_bus = !is_system_drive && !is_optical_drive && is_drive_on_removable_or_usb_bus(&drive_path);
             let is_special_fixed = drive_type == DRIVE_FIXED && !is_system_drive && (is_ipod || is_android || has_audio_folder);
 
-            if is_removable || is_usb_bus || is_special_fixed {
+            if is_optical_drive || is_removable || is_usb_bus || is_special_fixed {
                 let mut vol_name_buf = [0u16; 260];
                 let mut fs_name_buf = [0u16; 260];
 
@@ -2560,6 +2602,13 @@ pub fn list_connected_devices_native() -> Vec<Mp3Device> {
                 let fs_name_end = fs_name_buf.iter().position(|&c| c == 0).unwrap_or(fs_name_buf.len());
                 let fs_name = OsString::from_wide(&fs_name_buf[..fs_name_end]).to_string_lossy().to_string();
 
+                let is_optical_fs = is_optical_drive
+                    || fs_name.eq_ignore_ascii_case("CDFS")
+                    || fs_name.eq_ignore_ascii_case("UDF");
+                if is_optical_fs && !has_data_audio_files(root_path, 0) {
+                    continue;
+                }
+
                 let mut free_bytes_avail = 0u64;
                 let mut total_bytes = 0u64;
                 let mut total_free = 0u64;
@@ -2573,45 +2622,57 @@ pub fn list_connected_devices_native() -> Vec<Mp3Device> {
 
                 let used_bytes = total_bytes.saturating_sub(total_free);
 
-                let (category, model_desc) = detect_device_category(root_path, &vol_name, is_removable);
+                let (category, model_desc) = if is_optical_fs {
+                    (DeviceCategory::Mp3Player, Some("MP3 / Audio Data Disc".to_string()))
+                } else {
+                    detect_device_category(root_path, &vol_name, is_removable)
+                };
                 let is_ipod_device = category == DeviceCategory::Ipod;
 
                 let drive_letter = drive_path.trim_end_matches(['\\', '/']);
 
-                let display_name = match category {
-                    DeviceCategory::Ipod => {
-                        if !vol_name.is_empty() {
-                            format!("{vol_name} (iPod)")
-                        } else {
-                            format!("Apple iPod ({drive_letter})")
-                        }
+                let display_name = if is_optical_fs {
+                    if !vol_name.is_empty() {
+                        format!("{vol_name} ({drive_letter})")
+                    } else {
+                        format!("MP3 Disc ({drive_letter})")
                     }
-                    DeviceCategory::Iphone => {
-                        if !vol_name.is_empty() {
-                            format!("{vol_name} (iPhone)")
-                        } else {
-                            format!("Apple iPhone ({drive_letter})")
+                } else {
+                    match category {
+                        DeviceCategory::Ipod => {
+                            if !vol_name.is_empty() {
+                                format!("{vol_name} (iPod)")
+                            } else {
+                                format!("Apple iPod ({drive_letter})")
+                            }
                         }
-                    }
-                    DeviceCategory::Android => {
-                        if !vol_name.is_empty() {
-                            format!("{vol_name} (Android)")
-                        } else {
-                            format!("Android Device ({drive_letter})")
+                        DeviceCategory::Iphone => {
+                            if !vol_name.is_empty() {
+                                format!("{vol_name} (iPhone)")
+                            } else {
+                                format!("Apple iPhone ({drive_letter})")
+                            }
                         }
-                    }
-                    DeviceCategory::Mp3Player => {
-                        if !vol_name.is_empty() {
-                            format!("{vol_name} ({drive_letter})")
-                        } else {
-                            format!("MP3 Player ({drive_letter})")
+                        DeviceCategory::Android => {
+                            if !vol_name.is_empty() {
+                                format!("{vol_name} (Android)")
+                            } else {
+                                format!("Android Device ({drive_letter})")
+                            }
                         }
-                    }
-                    DeviceCategory::UsbDevice => {
-                        if !vol_name.is_empty() {
-                            format!("{vol_name} ({drive_letter})")
-                        } else {
-                            format!("USB Drive ({drive_letter})")
+                        DeviceCategory::Mp3Player => {
+                            if !vol_name.is_empty() {
+                                format!("{vol_name} ({drive_letter})")
+                            } else {
+                                format!("MP3 Player ({drive_letter})")
+                            }
+                        }
+                        DeviceCategory::UsbDevice => {
+                            if !vol_name.is_empty() {
+                                format!("{vol_name} ({drive_letter})")
+                            } else {
+                                format!("USB Drive ({drive_letter})")
+                            }
                         }
                     }
                 };

@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { Playlist, Track } from '../types';
 import { platformInfo } from '../utils/platform';
-import { isTauri, pickTauriFiles, pickTauriDirectory, scanTauriDirectory, readTauriMusicMetadata, resolveNativeCoverUrlSync, Mp3Device } from '../utils/tauriWindow';
+import { isTauri, pickTauriFiles, pickTauriDirectory, scanTauriDirectory, readTauriMusicMetadata, resolveNativeCoverUrlSync, Mp3Device, AudioCdDrive, CdBurnerDrive } from '../utils/tauriWindow';
 import { getArtwork, getCachedArtwork, getMediaFile, setCachedArtwork, getAlbumArtworkCacheKey } from '../services/mediaStorage';
 import { beginPlaylistDragIntent } from '../utils/customDrag';
 
@@ -21,6 +21,7 @@ interface SidebarProps {
   onDeletePlaylist: (id: string) => void;
   onExportPlaylistM3u?: (playlist: Playlist) => void;
   onImportPlaylistM3u?: () => void;
+  onBurnPlaylistToCd?: (playlist: Playlist) => void;
   onDropTracksToPlaylist: (trackIds: string[], playlistId: string) => void;
   onReorderPlaylists?: (reorderedPlaylists: Playlist[]) => void;
   onImportFiles: (files: FileList | File[] | string[], targetPlaylistId?: string) => void;
@@ -37,6 +38,17 @@ interface SidebarProps {
   onSelectDevice?: (device: Mp3Device) => void;
   onEjectDevice?: (mountPoint: string) => void;
   onDropTracksToDevice?: (trackIds: string[], device: Mp3Device) => void;
+  audioCds?: AudioCdDrive[];
+  selectedAudioCdId?: string | null;
+  onSelectAudioCd?: (cd: AudioCdDrive) => void;
+  onEjectAudioCd?: (drivePath: string) => void;
+  onLookupAudioCd?: (cd: AudioCdDrive) => void;
+  onOpenAudioCdInfo?: (cd: AudioCdDrive) => void;
+  blankBurners?: CdBurnerDrive[];
+  selectedBlankBurnerId?: string | null;
+  burnQueueCount?: number;
+  onSelectBlankBurner?: (burner: CdBurnerDrive) => void;
+  onEjectBlankBurner?: (devicePath: string) => void;
   onCreatePlaylistFolder?: (parentId?: string) => void;
   onToggleFolderCollapse?: (folderId: string) => void;
   onMovePlaylistToFolder?: (playlistId: string, parentId?: string) => void;
@@ -59,6 +71,7 @@ const SidebarComponent: React.FC<SidebarProps> = ({
   onDeletePlaylist,
   onExportPlaylistM3u,
   onImportPlaylistM3u,
+  onBurnPlaylistToCd,
   onDropTracksToPlaylist,
   onReorderPlaylists,
   onImportFiles,
@@ -75,6 +88,17 @@ const SidebarComponent: React.FC<SidebarProps> = ({
   onSelectDevice,
   onEjectDevice,
   onDropTracksToDevice,
+  audioCds = [],
+  selectedAudioCdId = null,
+  onSelectAudioCd,
+  onEjectAudioCd,
+  onLookupAudioCd,
+  onOpenAudioCdInfo,
+  blankBurners = [],
+  selectedBlankBurnerId = null,
+  burnQueueCount = 0,
+  onSelectBlankBurner,
+  onEjectBlankBurner,
   onCreatePlaylistFolder,
   onToggleFolderCollapse,
   onMovePlaylistToFolder,
@@ -115,8 +139,9 @@ const SidebarComponent: React.FC<SidebarProps> = ({
   const [sidebarContextMenu, setSidebarContextMenu] = useState<{
     x: number;
     y: number;
-    type: 'playlist' | 'library' | 'sidebar' | 'artwork';
+    type: 'playlist' | 'library' | 'sidebar' | 'artwork' | 'cd';
     targetPlaylist?: Playlist;
+    targetCd?: AudioCdDrive;
   } | null>(null);
   const sidebarMenuRef = useRef<HTMLDivElement>(null);
 
@@ -536,7 +561,7 @@ const SidebarComponent: React.FC<SidebarProps> = ({
         </div>
 
         {/* Section: DEVICES */}
-        {devices && devices.length > 0 && (
+        {((devices && devices.length > 0) || (audioCds && audioCds.length > 0) || (blankBurners && blankBurners.length > 0)) && (
           <div className="mb-4">
             <div className={`text-[10px] font-bold uppercase px-3 mb-1 tracking-wider ${
               isLight ? 'text-[#4c5a6f]' : 'text-gray-500'
@@ -544,6 +569,107 @@ const SidebarComponent: React.FC<SidebarProps> = ({
               DEVICES
             </div>
             <div className="space-y-0.5">
+              {blankBurners.map((burner) => {
+                const isSelected = selectedBlankBurnerId === burner.id;
+                const dragKey = `blankcd:${burner.id}`;
+                const isTargeting =
+                  externalDragTargetId === `device-${dragKey}` ||
+                  (dragOverPlaylistId === `device-${dragKey}` && dropPosition === 'into');
+                return (
+                  <div
+                    key={burner.id}
+                    data-device-id={dragKey}
+                    draggable={false}
+                    onDragStart={(e) => e.preventDefault()}
+                    onClick={() => onSelectBlankBurner?.(burner)}
+                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-md text-[13px] text-left transition-all cursor-pointer group ${
+                      isTargeting
+                        ? 'bg-blue-600 text-white ring-2 ring-blue-400 scale-[1.02]'
+                        : isSelected
+                        ? isLight ? 'bg-gradient-to-b from-[#3b82f6] to-[#1d4ed8] text-white font-medium shadow-sm' : 'bg-[#3a3a3a] text-white font-medium'
+                        : isLight ? 'hover:bg-white/50 text-gray-800' : 'hover:bg-white/5 text-gray-300'
+                    }`}
+                    id={`sidebar-blank-cd-${burner.id}`}
+                    title={`Blank ${burner.mediaType} (${burner.devicePath}) — Click to open burn queue or drag songs here`}
+                  >
+                    <div className="flex items-center gap-2 truncate pointer-events-none">
+                      <Disc className={`w-3.5 h-3.5 flex-shrink-0 ${isSelected || isTargeting ? 'text-white' : 'text-amber-400'}`} />
+                      <span className="truncate">Blank {burner.mediaType} ({burner.devicePath})</span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {burnQueueCount > 0 && (
+                        <span className={`text-[10px] pointer-events-none ${isSelected || isTargeting ? 'text-white/90' : isLight ? 'text-gray-500' : 'text-gray-500'}`}>
+                          {burnQueueCount}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEjectBlankBurner?.(burner.devicePath);
+                        }}
+                        title="Eject Blank Disc"
+                        className={`p-1 rounded opacity-50 group-hover:opacity-100 hover:bg-black/20 text-xs leading-none transition-opacity pointer-events-auto ${
+                          isSelected ? 'text-white' : ''
+                        }`}
+                      >
+                        ⏏
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              {audioCds.map((cd) => {
+                const isSelected = selectedAudioCdId === cd.id;
+                return (
+                  <div
+                    key={cd.id}
+                    draggable={false}
+                    onDragStart={(e) => e.preventDefault()}
+                    onClick={() => onSelectAudioCd?.(cd)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setSidebarContextMenu({
+                        x: e.clientX,
+                        y: e.clientY,
+                        type: 'cd',
+                        targetCd: cd,
+                      });
+                    }}
+                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-md text-[13px] text-left transition-all cursor-pointer group ${
+                      isSelected
+                        ? isLight ? 'bg-gradient-to-b from-[#3b82f6] to-[#1d4ed8] text-white font-medium shadow-sm' : 'bg-[#3a3a3a] text-white font-medium'
+                        : isLight ? 'hover:bg-white/50 text-gray-800' : 'hover:bg-white/5 text-gray-300'
+                    }`}
+                    id={`sidebar-cd-${cd.id}`}
+                    title={`${cd.label} (${cd.drivePath}) — ${cd.tracks.length} tracks`}
+                  >
+                    <div className="flex items-center gap-2 truncate pointer-events-none">
+                      <Disc className={`w-3.5 h-3.5 flex-shrink-0 ${isSelected ? 'text-white' : 'text-cyan-400'}`} />
+                      <span className="truncate">{cd.label || 'Audio CD'}</span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className={`text-[10px] pointer-events-none ${isSelected ? 'text-white/90' : isLight ? 'text-gray-500' : 'text-gray-500'}`}>
+                        {cd.tracks.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEjectAudioCd?.(cd.drivePath);
+                        }}
+                        title="Eject Audio CD"
+                        className={`p-1 rounded opacity-50 group-hover:opacity-100 hover:bg-black/20 text-xs leading-none transition-opacity pointer-events-auto ${
+                          isSelected ? 'text-white' : ''
+                        }`}
+                      >
+                        ⏏
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
               {devices.map((dev) => {
                 const isSelected = selectedDeviceId === dev.id;
                 const isTargeting =
@@ -1411,6 +1537,22 @@ const SidebarComponent: React.FC<SidebarProps> = ({
                     </button>
                   )}
 
+                  {onBurnPlaylistToCd && (
+                    <button
+                      onClick={() => {
+                        const pl = sidebarContextMenu.targetPlaylist!;
+                        setSidebarContextMenu(null);
+                        onBurnPlaylistToCd(pl);
+                      }}
+                      className={`w-full px-3 py-1.5 flex items-center gap-2.5 transition-colors ${
+                        isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-indigo-600 hover:text-white'
+                      }`}
+                    >
+                      <Disc className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Burn Playlist to Disc…</span>
+                    </button>
+                  )}
+
                   <div className={`border-t my-1 ${isLight ? 'border-gray-200' : 'border-white/10'}`} />
 
                   <button
@@ -1601,6 +1743,59 @@ const SidebarComponent: React.FC<SidebarProps> = ({
               >
                 <FolderPlus className="w-3.5 h-3.5 text-emerald-500" />
                 <span>Add Folder...</span>
+              </button>
+            </>
+          )}
+
+          {/* 5. Audio CD Context Menu (CD Only) */}
+          {sidebarContextMenu.type === 'cd' && sidebarContextMenu.targetCd && (
+            <>
+              <div className={`px-3 py-1 mb-1 border-b text-[10px] font-bold uppercase tracking-wider ${
+                isLight ? 'border-gray-200 text-gray-500' : 'border-white/10 text-gray-400'
+              }`}>
+                {sidebarContextMenu.targetCd.label || 'Audio CD'}
+              </div>
+
+              <button
+                onClick={() => {
+                  const cd = sidebarContextMenu.targetCd!;
+                  setSidebarContextMenu(null);
+                  onOpenAudioCdInfo?.(cd);
+                }}
+                className={`w-full px-3 py-1.5 flex items-center gap-2.5 transition-colors ${
+                  isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-cyan-600 hover:text-white'
+                }`}
+              >
+                <Info className="w-3.5 h-3.5 text-blue-500" />
+                <span>Get Info</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  const cd = sidebarContextMenu.targetCd!;
+                  setSidebarContextMenu(null);
+                  onLookupAudioCd?.(cd);
+                }}
+                className={`w-full px-3 py-1.5 flex items-center gap-2.5 transition-colors ${
+                  isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-cyan-600 hover:text-white'
+                }`}
+              >
+                <Disc className="w-3.5 h-3.5 text-cyan-500" />
+                <span>Get CD Track Names</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  const cd = sidebarContextMenu.targetCd!;
+                  setSidebarContextMenu(null);
+                  onEjectAudioCd?.(cd.drivePath);
+                }}
+                className={`w-full px-3 py-1.5 flex items-center gap-2.5 transition-colors ${
+                  isLight ? 'hover:bg-red-600 hover:text-white text-red-600' : 'hover:bg-red-600 hover:text-white text-red-400'
+                }`}
+              >
+                <span className="w-3.5 text-center leading-none">⏏</span>
+                <span>Eject Audio CD</span>
               </button>
             </>
           )}

@@ -443,7 +443,6 @@ impl DeckDecoder {
             .ok_or_else(|| "No audio track found in file".to_string())?;
 
         let track_id = track.id;
-        let time_base = track.time_base;
 
         let audio_params = track
             .codec_params
@@ -453,6 +452,16 @@ impl DeckDecoder {
             .clone();
 
         let mut sample_rate = audio_params.sample_rate.unwrap_or(44100);
+
+        // Symphonia 0.6.1's WavReader leaves `track.time_base` as `None`, causing SeekTo::Time
+        // to fail with SeekErrorKind::Unseekable. Fall back to `1 / sample_rate` so
+        // `SeekTo::Timestamp` seeks accurately on WAV/PCM files (including Audio CD tracks).
+        let time_base = track.time_base.or_else(|| {
+            Some(TimeBase::new(
+                std::num::NonZeroU32::new(1).unwrap(),
+                std::num::NonZeroU32::new(sample_rate.max(1)).unwrap(),
+            ))
+        });
 
         let duration_secs = track
             .duration
@@ -1476,5 +1485,60 @@ mod tests {
             assert!(ol.is_finite());
             assert!(or.is_finite());
         }
+    }
+
+    #[test]
+    fn test_wav_seeking_past_midpoint() {
+        use std::io::Write;
+        // Create a 10-second 44.1kHz 16-bit stereo WAV file where the first 5s has amplitude ~0.2
+        // and the second 5s (5s..10s) has amplitude ~0.8, so we can verify seeking actually lands
+        // past the 50% mark and continues playing without premature EOF.
+        let tmp = std::env::temp_dir().join(format!("classitunes_wav_seek_test_{}.wav", std::process::id()));
+        let sr = 44100u32;
+        let total_frames = sr * 10;
+        let data_bytes = total_frames * 4;
+        {
+            let mut f = std::io::BufWriter::new(File::create(&tmp).unwrap());
+            f.write_all(b"RIFF").unwrap();
+            f.write_all(&(36u32 + data_bytes).to_le_bytes()).unwrap();
+            f.write_all(b"WAVEfmt ").unwrap();
+            f.write_all(&16u32.to_le_bytes()).unwrap();
+            f.write_all(&1u16.to_le_bytes()).unwrap();
+            f.write_all(&2u16.to_le_bytes()).unwrap();
+            f.write_all(&sr.to_le_bytes()).unwrap();
+            f.write_all(&(sr * 4).to_le_bytes()).unwrap();
+            f.write_all(&4u16.to_le_bytes()).unwrap();
+            f.write_all(&16u16.to_le_bytes()).unwrap();
+            f.write_all(b"data").unwrap();
+            f.write_all(&data_bytes.to_le_bytes()).unwrap();
+            let low = (0.2_f32 * 32767.0) as i16;
+            let high = (0.8_f32 * 32767.0) as i16;
+            for i in 0..total_frames {
+                let s = if i < sr * 5 { low } else { high };
+                f.write_all(&s.to_le_bytes()).unwrap();
+                f.write_all(&s.to_le_bytes()).unwrap();
+            }
+            f.flush().unwrap();
+        }
+
+        let path_str = tmp.to_string_lossy().to_string();
+        let mut deck = DeckDecoder::open(&path_str, None, false).expect("open WAV deck");
+        assert!((deck.duration_secs - 10.0).abs() < 0.05, "duration={}", deck.duration_secs);
+
+        // Seek to 7.5s (75% of track)
+        deck.seek(7.5);
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let frame = deck.next_frame(44100, 1.0).expect("should have decoded frame after 75% seek");
+        assert!(frame.0 > 0.7, "expected second-half amplitude (~0.8), got {}", frame.0);
+        assert!(!deck.is_finished(), "deck must not prematurely finish after 75% seek");
+
+        // Seek back to 2.0s (20% of track)
+        deck.seek(2.0);
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let frame2 = deck.next_frame(44100, 1.0).expect("should have decoded frame after 20% seek");
+        assert!(frame2.0 < 0.3 && frame2.0 > 0.1, "expected first-half amplitude (~0.2), got {}", frame2.0);
+
+        deck.shutdown_and_join();
+        let _ = std::fs::remove_file(&tmp);
     }
 }

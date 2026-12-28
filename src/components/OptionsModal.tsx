@@ -20,6 +20,8 @@ import {
   ListViewDensity,
   TranscodeFormat,
   TranscodeBitrate,
+  CdRipFormat,
+  CdBurnFormat,
   OptionsTab,
   AppSettings,
   DEFAULT_APP_SETTINGS,
@@ -210,7 +212,8 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
   const TABS: { id: OptionsTab; label: string; icon: React.ReactNode }[] = [
     { id: 'general', label: 'General', icon: <Sliders className="w-4 h-4" /> },
     { id: 'playback', label: 'Playback', icon: <Volume2 className="w-4 h-4" /> },
-    { id: 'transcode', label: 'Transcode', icon: <Disc className="w-4 h-4" /> },
+    { id: 'transcode', label: 'Transcode', icon: <Cpu className="w-4 h-4" /> },
+    { id: 'cd', label: 'Audio CD', icon: <Disc className="w-4 h-4" /> },
     { id: 'appearance', label: 'Appearance', icon: <Palette className="w-4 h-4" /> },
     { id: 'updates', label: 'Updates', icon: <ArrowDownCircle className="w-4 h-4" /> },
   ];
@@ -311,8 +314,8 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
             })}
           </div>
 
-          {/* Right Content Pane - Fitted without vertical scrolling */}
-          <div className="flex-1 min-w-0 p-4 text-xs overflow-hidden flex flex-col justify-start">
+          {/* Right Content Pane */}
+          <div className="flex-1 min-w-0 p-4 text-xs overflow-y-auto flex flex-col justify-start">
           {/* TAB 1: GENERAL */}
           {activeTab === 'general' && (
             <div className="space-y-2.5 animate-in fade-in duration-100">
@@ -562,7 +565,13 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                       <select
                         value={draft.transcodeFormat}
                         disabled={!draft.transcodeOnSync}
-                        onChange={e => update('transcodeFormat', e.target.value as TranscodeFormat)}
+                        onChange={e => {
+                          const nextFmt = e.target.value as TranscodeFormat;
+                          update('transcodeFormat', nextFmt);
+                          if (nextFmt === 'AAC' && draft.transcodeBitrate === '320') {
+                            update('transcodeBitrate', '256');
+                          }
+                        }}
                         className={`w-full px-2.5 py-1.5 rounded-md border outline-none text-[11px] font-medium ${
                           isLight
                             ? 'bg-gray-50 border-gray-300 focus:border-blue-500 text-gray-800'
@@ -578,7 +587,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                     <div>
                       <label className="block font-semibold mb-1 text-[11px]">Target Bit Rate</label>
                       <select
-                        value={draft.transcodeBitrate}
+                        value={draft.transcodeFormat === 'AAC' && draft.transcodeBitrate === '320' ? '256' : draft.transcodeBitrate}
                         disabled={!draft.transcodeOnSync || draft.transcodeFormat === 'WAV'}
                         onChange={e => update('transcodeBitrate', e.target.value as TranscodeBitrate)}
                         className={`w-full px-2.5 py-1.5 rounded-md border outline-none text-[11px] font-medium ${
@@ -589,8 +598,10 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                       >
                         <option value="128">128 kbps (Space Saver)</option>
                         <option value="192">192 kbps (Standard)</option>
-                        <option value="256">256 kbps (High Quality)</option>
-                        <option value="320">320 kbps (Maximum Quality)</option>
+                        <option value="256">256 kbps ({draft.transcodeFormat === 'AAC' ? 'iTunes Plus' : 'High Quality'})</option>
+                        {draft.transcodeFormat !== 'AAC' && (
+                          <option value="320">320 kbps (Maximum Quality)</option>
+                        )}
                       </select>
                     </div>
                   </div>
@@ -637,6 +648,158 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                     </span>
                   </span>
                 </label>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3.5: AUDIO CD */}
+          {activeTab === 'cd' && (
+            <div className="space-y-2.5 animate-in fade-in duration-100">
+              <h3 className="text-[11px] text-gray-500 font-bold uppercase tracking-wider">Audio CD Import / Ripping</h3>
+              <div className={`rounded-lg border p-3 space-y-3 ${isLight ? 'bg-white border-gray-300' : 'bg-[#202020] border-[#333]'}`}>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold mb-1 text-[11px]">Import Using</label>
+                      <select
+                      value={draft.cdRipFormat || 'FLAC'}
+                      onChange={e => {
+                        const nextFmt = e.target.value as CdRipFormat;
+                        update('cdRipFormat', nextFmt);
+                        if (nextFmt === 'AAC' && draft.cdRipBitrate === '320') {
+                          update('cdRipBitrate', '256');
+                        }
+                      }}
+                      className={`w-full px-2.5 py-1.5 rounded-md border outline-none text-[11px] font-medium ${
+                        isLight
+                          ? 'bg-gray-50 border-gray-300 focus:border-blue-500 text-gray-800'
+                          : 'bg-[#151515] border-[#3a3a3a] focus:border-cyan-500 text-gray-200'
+                      }`}
+                    >
+                      <option value="FLAC">FLAC Encoder (Lossless)</option>
+                      <option value="MP3">MP3 Encoder</option>
+                      <option value="AAC">AAC / M4A Encoder</option>
+                      <option value="OGG">OGG Vorbis Encoder</option>
+                      <option value="WAV">WAV Encoder (Uncompressed)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold mb-1 text-[11px]">Bit Rate</label>
+                    {(draft.cdRipFormat || 'FLAC') === 'FLAC' || draft.cdRipFormat === 'WAV' ? (
+                      <div
+                        className={`w-full px-2.5 py-1.5 rounded-md border text-[11px] font-medium opacity-60 cursor-not-allowed ${
+                          isLight
+                            ? 'bg-gray-100 border-gray-300 text-gray-600'
+                            : 'bg-[#151515] border-[#3a3a3a] text-gray-400'
+                        }`}
+                      >
+                        {draft.cdRipFormat === 'WAV' ? '1411 kbps (44.1 kHz, 16-bit)' : 'Lossless (44.1 kHz, 16-bit)'}
+                      </div>
+                    ) : (
+                      <select
+                        value={draft.cdRipFormat === 'AAC' && draft.cdRipBitrate === '320' ? '256' : (draft.cdRipBitrate || '256')}
+                        onChange={e => update('cdRipBitrate', e.target.value as TranscodeBitrate)}
+                        className={`w-full px-2.5 py-1.5 rounded-md border outline-none text-[11px] font-medium ${
+                          isLight
+                            ? 'bg-gray-50 border-gray-300 focus:border-blue-500 text-gray-800'
+                            : 'bg-[#151515] border-[#3a3a3a] focus:border-cyan-500 text-gray-200'
+                        }`}
+                      >
+                        <option value="128">128 kbps (Good Quality)</option>
+                        <option value="192">192 kbps (High Quality)</option>
+                        <option value="256">256 kbps ({draft.cdRipFormat === 'AAC' ? 'iTunes Plus' : 'High Quality'})</option>
+                        {draft.cdRipFormat !== 'AAC' && (
+                          <option value="320">320 kbps (Maximum Quality)</option>
+                        )}
+                      </select>
+                    )}
+                  </div>
+                </div>
+
+                <p className={`text-[10px] ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+                  Ripped tracks are automatically saved to your Default Music Path in <b>Artist / Album / Track - Title</b> subfolders and added to your Library.
+                </p>
+
+                <div className={`space-y-2 pt-2 border-t ${isLight ? 'border-gray-200' : 'border-[#2d2d2d]'}`}>
+                  <label className="flex items-center gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.cdRipEjectAfter)}
+                      onChange={e => update('cdRipEjectAfter', e.target.checked)}
+                      className="accent-blue-600"
+                    />
+                    <span className="text-[11px]">Eject CD automatically when ripping finishes</span>
+                  </label>
+                </div>
+              </div>
+
+              <h3 className="text-[11px] text-gray-500 font-bold uppercase tracking-wider pt-1">CD Burning</h3>
+              <div className={`rounded-lg border p-3 space-y-2.5 ${isLight ? 'bg-white border-gray-300' : 'bg-[#202020] border-[#333]'}`}>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold mb-1 text-[11px]">Disc Format</label>
+                    <select
+                      value={draft.cdBurnFormat || 'AUDIO_CD'}
+                      onChange={e => update('cdBurnFormat', e.target.value as CdBurnFormat)}
+                      className={`w-full px-2.5 py-1.5 rounded-md border outline-none text-[11px] font-medium ${
+                        isLight
+                          ? 'bg-gray-50 border-gray-300 focus:border-blue-500 text-gray-800'
+                          : 'bg-[#151515] border-[#3a3a3a] focus:border-cyan-500 text-gray-200'
+                      }`}
+                    >
+                      <option value="AUDIO_CD">Audio CD (Red Book CD-DA)</option>
+                      <option value="MP3_CD">MP3 CD (Data CD)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold mb-1 text-[11px]">Preferred Speed</label>
+                    <select
+                      value={draft.cdBurnSpeed ?? 16}
+                      onChange={e => update('cdBurnSpeed', Number(e.target.value))}
+                      className={`w-full px-2.5 py-1.5 rounded-md border outline-none text-[11px] font-medium ${
+                        isLight
+                          ? 'bg-gray-50 border-gray-300 focus:border-blue-500 text-gray-800'
+                          : 'bg-[#151515] border-[#3a3a3a] focus:border-cyan-500 text-gray-200'
+                      }`}
+                    >
+                      <option value={0}>Maximum Possible</option>
+                      <option value={24}>24x</option>
+                      <option value={16}>16x (Recommended)</option>
+                      <option value={8}>8x (Best for Car Stereos)</option>
+                      <option value={4}>4x (Archival)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 items-center">
+                  <div>
+                    <label className="block font-semibold mb-1 text-[11px]">Gap Between Songs</label>
+                    <select
+                      value={draft.cdBurnGapSeconds ?? 2}
+                      disabled={(draft.cdBurnFormat || 'AUDIO_CD') !== 'AUDIO_CD'}
+                      onChange={e => update('cdBurnGapSeconds', Number(e.target.value))}
+                      className={`w-full px-2.5 py-1.5 rounded-md border outline-none text-[11px] font-medium ${
+                        isLight
+                          ? 'bg-gray-50 border-gray-300 focus:border-blue-500 text-gray-800'
+                          : 'bg-[#151515] border-[#3a3a3a] focus:border-cyan-500 text-gray-200'
+                      } ${(draft.cdBurnFormat || 'AUDIO_CD') !== 'AUDIO_CD' ? 'opacity-40 cursor-not-allowed' : ''}`}
+                    >
+                      <option value={2}>2 seconds (Standard)</option>
+                      <option value={0}>None (Gapless)</option>
+                    </select>
+                  </div>
+
+                  <label className="flex items-center gap-2 cursor-pointer pt-4">
+                    <input
+                      type="checkbox"
+                      checked={draft.cdBurnEjectAfter !== false}
+                      onChange={e => update('cdBurnEjectAfter', e.target.checked)}
+                      className="accent-blue-600"
+                    />
+                    <span className="text-[11px]">Eject disc when finished</span>
+                  </label>
+                </div>
               </div>
             </div>
           )}

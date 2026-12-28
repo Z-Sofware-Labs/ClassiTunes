@@ -301,19 +301,23 @@ const TrackRow = React.memo<TrackRowProps>(({
         const target = e.target as HTMLElement;
         if (target.closest('button, input, select, textarea, a, svg, .no-drag')) return;
 
+        // If Alt is held or the row is NOT already selected (and no Shift/Ctrl modifier),
+        // let the container's rubber-band marquee selection box handle drag-to-select!
+        // Clicking without dragging still selects the row in onClick; dragging an already-selected
+        // row (or checkbox-engaged selection) starts drag-and-drop to playlists/devices.
+        if (e.altKey) return;
+
         const currentSelected = selectedTrackIdsRef.current;
         const isCheckboxEngaged = (visibleColumns || []).includes('checkbox') && checkedTrackIds && checkedTrackIds.size > 0;
+        if (!isSelected && !isCheckboxEngaged) {
+          return;
+        }
+
         let idsToDrag: string[];
         if (isCheckboxEngaged && (checkedTrackIds!.has(track.id) || currentSelected.includes(track.id) || currentSelected.length <= 1)) {
           idsToDrag = Array.from(checkedTrackIds!);
         } else {
           idsToDrag = currentSelected.includes(track.id) ? currentSelected : [track.id];
-        }
-
-        if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
-          if (!isSelected) {
-            updateSelectedTrackIds([track.id]);
-          }
         }
 
         onStartCustomDrag(idsToDrag, track, e.clientX, e.clientY);
@@ -1536,13 +1540,20 @@ const ListViewComponent: React.FC<ListViewProps> = ({
     const target = e.target as HTMLElement;
     if (target.closest('button, input, select, textarea, a, svg, .no-box-select, th')) return;
 
-    const isRowClick = Boolean(target.closest('tbody tr'));
-    if (isRowClick) {
-      wasBlankAreaClickRef.current = false;
-      return;
+    const rowElem = target.closest<HTMLElement>('tbody tr[id^="track-row-"]');
+    const isRowClick = Boolean(rowElem);
+    if (isRowClick && !e.altKey) {
+      const clickedId = rowElem!.id.replace('track-row-', '');
+      const isAlreadySelected = selectedTrackIdsRef.current.includes(clickedId);
+      const isCheckboxEngaged = visibleColumns.includes('checkbox') && checkedTrackIds && checkedTrackIds.size > 0;
+      // Already-selected rows (or checkbox-engaged rows) initiate track drag-and-drop instead of box-select
+      if (isAlreadySelected || isCheckboxEngaged) {
+        wasBlankAreaClickRef.current = false;
+        return;
+      }
     }
 
-    wasBlankAreaClickRef.current = true;
+    wasBlankAreaClickRef.current = !isRowClick;
     isMouseDownRef.current = true;
     mouseDownPosRef.current = { x: e.clientX, y: e.clientY };
     initialSelectionRef.current = e.shiftKey || e.ctrlKey || e.metaKey ? [...selectedTrackIdsRef.current] : [];
@@ -1690,7 +1701,7 @@ const ListViewComponent: React.FC<ListViewProps> = ({
         {/* Rubberband / Box Selection Overlay Portaled to Document Body so transforms/offsets never displace it */}
         {selectionBox && typeof document !== 'undefined' && createPortal(
           <div
-            className="fixed pointer-events-none z-50 border border-blue-500 bg-blue-500/20 dark:bg-blue-400/20 dark:border-blue-400 rounded-sm shadow-sm"
+            className="fixed pointer-events-none z-50 border border-blue-500/80 bg-blue-500/20 dark:bg-cyan-400/20 dark:border-cyan-400/80 rounded-[2px] shadow-sm backdrop-blur-[1px]"
             style={{
               left: `${Math.min(selectionBox.startX, selectionBox.currentX)}px`,
               top: `${Math.min(selectionBox.startY, selectionBox.currentY)}px`,

@@ -109,8 +109,10 @@ export type ListViewDensity = 'compact' | 'normal' | 'cozy';
 
 export type TranscodeFormat = 'MP3' | 'AAC' | 'WAV';
 export type TranscodeBitrate = '128' | '192' | '256' | '320';
+export type CdRipFormat = 'FLAC' | 'MP3' | 'AAC' | 'OGG' | 'WAV';
+export type CdBurnFormat = 'AUDIO_CD' | 'MP3_CD';
 
-export type OptionsTab = 'general' | 'playback' | 'transcode' | 'appearance' | 'updates';
+export type OptionsTab = 'general' | 'playback' | 'transcode' | 'cd' | 'appearance' | 'updates';
 
 export interface AppSettings {
   defaultMusicPath: string;
@@ -130,6 +132,13 @@ export interface AppSettings {
   transcodeDownmixMono: boolean;
   transcodeDownsample44k: boolean;
   scaleArtwork500: boolean;
+  cdRipFormat?: CdRipFormat;
+  cdRipBitrate?: TranscodeBitrate;
+  cdRipEjectAfter?: boolean;
+  cdBurnFormat?: CdBurnFormat;
+  cdBurnSpeed?: number;
+  cdBurnGapSeconds?: number;
+  cdBurnEjectAfter?: boolean;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -150,5 +159,12 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   transcodeDownmixMono: false,
   transcodeDownsample44k: true,
   scaleArtwork500: true,
+  cdRipFormat: 'FLAC',
+  cdRipBitrate: '256',
+  cdRipEjectAfter: false,
+  cdBurnFormat: 'AUDIO_CD',
+  cdBurnSpeed: 16,
+  cdBurnGapSeconds: 2,
+  cdBurnEjectAfter: true,
 };
 
