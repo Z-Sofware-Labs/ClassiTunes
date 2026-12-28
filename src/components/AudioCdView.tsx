@@ -50,8 +50,9 @@ interface AudioCdViewProps {
     discId: string | null;
     progress: CdRipProgressEvent | null;
     completedTracks: number[];
+    rippingTrackNumbers?: number[];
   };
-  onRipSessionStart?: (discId: string) => void;
+  onRipSessionStart?: (discId: string, trackNumbers: number[]) => void;
   onRipSessionEnd?: () => void;
   onPlayCdTrack: (
     drive: AudioCdDrive,
@@ -157,7 +158,7 @@ interface SavedCdMetadata {
   year: string;
   genre: string;
   coverUrl: string;
-  tracks: Record<number, { title: string; artist: string }>;
+  tracks: Record<number, { title: string; artist: string; checked?: boolean }>;
 }
 
 // In-memory cache preserves full CD metadata (including large pasted base64 covers) across view switches,
@@ -337,7 +338,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
         title: savedTrk?.title || t.title || `Track ${t.trackNumber.toString().padStart(2, '0')}`,
         artist: savedTrk?.artist || t.artist || '',
         aiffPath: t.aiffPath ?? null,
-        checked: true,
+        checked: savedTrk?.checked ?? true,
       };
     })
   );
@@ -375,6 +376,10 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
     () => new Set<number>(activeRipSession?.completedTracks ?? []),
     [activeRipSession?.completedTracks]
   );
+  const activeRipTrackSet = useMemo(
+    () => new Set<number>(activeRipSession?.rippingTrackNumbers ?? []),
+    [activeRipSession?.rippingTrackNumbers]
+  );
   const [ripMessage, setRipMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   // Track which discId is currently hydrated in state so switching discs reloads cleanly without overwriting
@@ -409,7 +414,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
           title: savedTrk?.title || t.title || `Track ${t.trackNumber.toString().padStart(2, '0')}`,
           artist: savedTrk?.artist || t.artist || '',
           aiffPath: t.aiffPath ?? null,
-          checked: true,
+          checked: savedTrk?.checked ?? true,
         };
       })
     );
@@ -418,9 +423,9 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
   // Auto-save CD metadata per discId whenever the user edits cells, pastes cover art, or fetches album info
   useEffect(() => {
     if (hydratedDiscIdRef.current !== cdDrive.discId || rows.length === 0) return;
-    const trackMap: Record<number, { title: string; artist: string }> = {};
+    const trackMap: Record<number, { title: string; artist: string; checked: boolean }> = {};
     for (const r of rows) {
-      trackMap[r.trackNumber] = { title: r.title, artist: r.artist };
+      trackMap[r.trackNumber] = { title: r.title, artist: r.artist, checked: r.checked };
     }
     saveCdMeta(cdDrive.discId, {
       albumTitle,
@@ -935,7 +940,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
     }
 
     setLocalIsRipping(true);
-    onRipSessionStart?.(cdDrive.discId);
+    onRipSessionStart?.(cdDrive.discId, selected.map((r) => r.trackNumber));
     setRipMessage(null);
 
     const parsedYear = year.trim() ? parseInt(year.trim(), 10) : null;
@@ -1070,6 +1075,9 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
     const isActiveRipRow =
       isRipping && ripProgress && ripProgress.trackNumber === row.trackNumber && !ripProgress.isComplete;
     const isDone = completedTracks.has(row.trackNumber);
+    const isSkippedDuringRip =
+      isRipping && activeRipTrackSet.size > 0 && !activeRipTrackSet.has(row.trackNumber);
+    const effectiveChecked = isSkippedDuringRip ? false : row.checked;
 
     switch (colId) {
       case 'play':
@@ -1111,7 +1119,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
           <td key={colId} className={`px-1 ${cellPy} text-center`}>
             <input
               type="checkbox"
-              checked={row.checked}
+              checked={effectiveChecked}
               disabled={isRipping}
               onChange={() => toggleRowChecked(row.trackNumber)}
               className="accent-blue-600 cursor-pointer align-middle"
@@ -1231,7 +1239,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
               </span>
             ) : (
               <span className={`text-[10px] ${isLight ? 'text-gray-400' : 'text-gray-600'}`}>
-                {row.checked ? 'Ready' : 'Skipped'}
+                {effectiveChecked ? 'Ready' : 'Skip'}
               </span>
             )}
           </td>

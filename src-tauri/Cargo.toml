@@ -1,6 +1,6 @@
 [package]
 name = "classitunes"
-version = "2.5.9"
+version = "2.6.0"
 description = "ClassiTunes Music Player"
 authors = ["Z Software Labs"]
 edition = "2021"

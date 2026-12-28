@@ -7,7 +7,42 @@ on:
   workflow_dispatch:
 
 jobs:
+  create-release:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.create.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create or reuse draft release
+        id: create
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pkg = require('./package.json');
+            const tag = `v${pkg.version}`;
+            const { owner, repo } = context.repo;
+            try {
+              const existing = await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+              core.setOutput('release_id', String(existing.data.id));
+              return;
+            } catch (e) {
+              if (e.status !== 404) throw e;
+            }
+            const created = await github.rest.repos.createRelease({
+              owner,
+              repo,
+              tag_name: tag,
+              name: `ClassiTunes ${tag}`,
+              body: 'See the assets to download this release and updater artifacts.',
+              draft: true,
+              prerelease: false,
+            });
+            core.setOutput('release_id', String(created.data.id));
+
   release:
+    needs: create-release
     permissions:
       contents: write
     strategy:
@@ -60,9 +95,24 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
-          tagName: v__VERSION__
-          releaseName: 'ClassiTunes v__VERSION__'
-          releaseBody: 'See the assets to download this release and updater artifacts.'
-          releaseDraft: false
-          prerelease: false
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          retryAttempts: 5
           args: ${{ matrix.args }}
+
+  publish-release:
+    needs: [create-release, release]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish release
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            await github.rest.repos.updateRelease({
+              owner,
+              repo,
+              release_id: Number('${{ needs.create-release.outputs.release_id }}'),
+              draft: false,
+            });

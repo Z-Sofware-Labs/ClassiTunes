@@ -36,47 +36,78 @@ const BurnCdView = lazy(() => import('./components/BurnCdView').then(m => ({ def
 
 /** Plays a classic iTunes-inspired ascending chime when CD ripping, CD burning, or device syncing completes. */
 let lastChimePlayedAt = 0;
+let sharedChimeCtx: AudioContext | null = null;
+
+function ensureChimeAudioContext(): AudioContext | null {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedChimeCtx || sharedChimeCtx.state === 'closed') {
+      sharedChimeCtx = new AudioCtx();
+    }
+    if (sharedChimeCtx.state === 'suspended') {
+      void sharedChimeCtx.resume().catch(() => {});
+    }
+    return sharedChimeCtx;
+  } catch {
+    return null;
+  }
+}
+
+// Unlock the shared Web AudioContext on the first user gesture so background completion chimes
+// (after long CD rips, burns, or device syncs) are never blocked by WebView2/Chromium autoplay policy.
+if (typeof window !== 'undefined') {
+  const unlockOnce = () => {
+    ensureChimeAudioContext();
+    window.removeEventListener('pointerdown', unlockOnce, true);
+    window.removeEventListener('keydown', unlockOnce, true);
+  };
+  window.addEventListener('pointerdown', unlockOnce, true);
+  window.addEventListener('keydown', unlockOnce, true);
+}
+
 function playCompletionChime(): void {
   const nowMs = Date.now();
   if (nowMs - lastChimePlayedAt < 1500) return; // debounce
   lastChimePlayedAt = nowMs;
-  try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime + 0.02;
-    const notes = [
-      { freq: 523.25, start: 0.0, dur: 0.32, gain: 0.14 },
-      { freq: 659.25, start: 0.11, dur: 0.34, gain: 0.14 },
-      { freq: 783.99, start: 0.22, dur: 0.38, gain: 0.15 },
-      { freq: 1046.5, start: 0.33, dur: 0.65, gain: 0.13 },
-    ];
-    for (const n of notes) {
-      const osc = ctx.createOscillator();
-      const overtone = ctx.createOscillator();
-      const env = ctx.createGain();
-      const overtoneGain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(n.freq, now + n.start);
-      overtone.type = 'triangle';
-      overtone.frequency.setValueAtTime(n.freq * 2, now + n.start);
-      overtoneGain.gain.setValueAtTime(0.18, now + n.start);
-      env.gain.setValueAtTime(0.0001, now + n.start);
-      env.gain.exponentialRampToValueAtTime(n.gain, now + n.start + 0.015);
-      env.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
-      osc.connect(env);
-      overtone.connect(overtoneGain);
-      overtoneGain.connect(env);
-      env.connect(ctx.destination);
-      osc.start(now + n.start);
-      overtone.start(now + n.start);
-      osc.stop(now + n.start + n.dur + 0.02);
-      overtone.stop(now + n.start + n.dur + 0.02);
-    }
-    setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 1250);
-  } catch {}
+  void (async () => {
+    try {
+      const ctx = ensureChimeAudioContext();
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+      const now = ctx.currentTime + 0.03;
+      const notes = [
+        { freq: 523.25, start: 0.0, dur: 0.34, gain: 0.24 },
+        { freq: 659.25, start: 0.11, dur: 0.36, gain: 0.24 },
+        { freq: 783.99, start: 0.22, dur: 0.40, gain: 0.26 },
+        { freq: 1046.5, start: 0.33, dur: 0.70, gain: 0.22 },
+      ];
+      for (const n of notes) {
+        const osc = ctx.createOscillator();
+        const overtone = ctx.createOscillator();
+        const env = ctx.createGain();
+        const overtoneGain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(n.freq, now + n.start);
+        overtone.type = 'triangle';
+        overtone.frequency.setValueAtTime(n.freq * 2, now + n.start);
+        overtoneGain.gain.setValueAtTime(0.20, now + n.start);
+        env.gain.setValueAtTime(0.0001, now + n.start);
+        env.gain.exponentialRampToValueAtTime(n.gain, now + n.start + 0.015);
+        env.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
+        osc.connect(env);
+        overtone.connect(overtoneGain);
+        overtoneGain.connect(env);
+        env.connect(ctx.destination);
+        osc.start(now + n.start);
+        overtone.start(now + n.start);
+        osc.stop(now + n.start + n.dur + 0.02);
+        overtone.stop(now + n.start + n.dur + 0.02);
+      }
+    } catch {}
+  })();
 }
 
 export default function App() {
@@ -400,11 +431,13 @@ export default function App() {
     discId: string | null;
     progress: CdRipProgressEvent | null;
     completedTracks: number[];
+    rippingTrackNumbers: number[];
   }>({
     isRipping: false,
     discId: null,
     progress: null,
     completedTracks: [],
+    rippingTrackNumbers: [],
   });
   const [hasCdBurner, setHasCdBurner] = useState<boolean>(false);
   const [blankBurners, setBlankBurners] = useState<CdBurnerDrive[]>([]);
@@ -542,7 +575,7 @@ export default function App() {
             isComplete: p.isComplete,
           });
           if (p.isComplete) {
-            if (p.totalTracks > 0) {
+            if (p.totalTracks > 0 && p.trackTitle !== 'Rip cancelled') {
               playCompletionChime();
             }
             setTimeout(() => {
@@ -1226,6 +1259,9 @@ export default function App() {
         deviceName: dev.name,
         isComplete: true,
       });
+      if (droppedTracks.length > 0) {
+        playCompletionChime();
+      }
       setTimeout(() => {
         setDeviceSyncProgress(null);
         activeSyncDeviceRef.current = null;
@@ -1522,6 +1558,9 @@ export default function App() {
                       deviceName: dev.name,
                       isComplete: true,
                     });
+                    if (files.length > 0) {
+                      playCompletionChime();
+                    }
                     setTimeout(() => {
                       setDeviceSyncProgress(null);
                       activeSyncDeviceRef.current = null;
@@ -5564,12 +5603,13 @@ function hashString(str: string): string {
                 lookupTrigger={cdLookupTrigger}
                 infoTrigger={cdInfoTrigger}
                 activeRipSession={cdRipSession}
-                onRipSessionStart={(discId) => {
+                onRipSessionStart={(discId, trackNumbers) => {
                   setCdRipSession({
                     isRipping: true,
                     discId,
                     progress: null,
                     completedTracks: [],
+                    rippingTrackNumbers: trackNumbers,
                   });
                 }}
                 onRipSessionEnd={() => {
