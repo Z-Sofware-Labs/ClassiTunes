@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { Track } from '../types';
+import { platformInfo } from '../utils/platform';
 import {
   SongMetadataMatch,
   lookupSongMetadata,
@@ -54,6 +55,7 @@ export const GetSongInfoModal: React.FC<GetSongInfoModalProps> = ({
   onApply,
 }) => {
   const isLight = theme === 'light';
+  const isMac = platformInfo.isMacOS;
   const [source, setSource] = useState<LookupSource>('both');
   const [onlyFillMissing, setOnlyFillMissing] = useState<boolean>(false);
   const [isSearching, setIsSearching] = useState<boolean>(false);
@@ -249,6 +251,20 @@ export const GetSongInfoModal: React.FC<GetSongInfoModalProps> = ({
           }`}
         >
           <div className="flex items-center gap-2 font-bold text-sm">
+            {isMac && (
+              <button
+                type="button"
+                disabled={isApplying}
+                onClick={() => {
+                  handleStop();
+                  onClose();
+                }}
+                className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer mr-1 shrink-0 transition-opacity disabled:opacity-40"
+                title="Close"
+              >
+                <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+              </button>
+            )}
             <Music className={`w-4 h-4 ${isLight ? 'text-blue-600' : 'text-cyan-400'}`} />
             <span>Get Song Info</span>
             <span
@@ -259,19 +275,22 @@ export const GetSongInfoModal: React.FC<GetSongInfoModalProps> = ({
               {tracks.length} {tracks.length === 1 ? 'song' : 'songs'}
             </span>
           </div>
-          <button
-            type="button"
-            disabled={isApplying}
-            onClick={() => {
-              handleStop();
-              onClose();
-            }}
-            className={`p-1 rounded transition-colors ${
-              isLight ? 'hover:bg-black/10 text-gray-500' : 'hover:bg-white/10 text-gray-400'
-            }`}
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!isMac && (
+            <button
+              type="button"
+              disabled={isApplying}
+              onClick={() => {
+                handleStop();
+                onClose();
+              }}
+              className={`p-1 rounded transition-colors ${
+                isLight ? 'hover:bg-black/10 text-gray-500' : 'hover:bg-white/10 text-gray-400'
+              }`}
+              title="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Lookup Controls */}

@@ -21,6 +21,7 @@ import {
   ClipboardPaste,
 } from 'lucide-react';
 import { AppSettings, Track } from '../types';
+import { platformInfo } from '../utils/platform';
 import {
   AudioCdDrive,
   CdLookupRelease,
@@ -277,6 +278,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
   onUpdateCdCover,
 }) => {
   const isLight = theme === 'light';
+  const isMac = platformInfo.isMacOS;
   const coverInputRef = useRef<HTMLInputElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const colMenuRef = useRef<HTMLDivElement>(null);
@@ -1854,18 +1856,31 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
               }`}
             >
               <div className="flex items-center gap-2 font-bold text-sm">
+                {isMac && (
+                  <button
+                    type="button"
+                    onClick={() => setIsCdInfoModalOpen(false)}
+                    className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer mr-1 shrink-0 transition-opacity"
+                    title="Close"
+                  >
+                    <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                  </button>
+                )}
                 <Disc className={`w-4 h-4 ${isLight ? 'text-blue-600' : 'text-cyan-400'}`} />
                 <span>CD Info</span>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsCdInfoModalOpen(false)}
-                className={`p-1 rounded transition-colors ${
-                  isLight ? 'hover:bg-black/10 text-gray-500' : 'hover:bg-white/10 text-gray-400'
-                }`}
-              >
-                <X className="w-4 h-4" />
-              </button>
+              {!isMac && (
+                <button
+                  type="button"
+                  onClick={() => setIsCdInfoModalOpen(false)}
+                  className={`p-1 rounded transition-colors ${
+                    isLight ? 'hover:bg-black/10 text-gray-500' : 'hover:bg-white/10 text-gray-400'
+                  }`}
+                  title="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
 
             <div className="p-4 space-y-3">
@@ -1997,7 +2012,6 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
                             void handleSearchItunes();
                           }
                         }}
-                        placeholder="e.g. Eraserheads Ultraelectromagneticpop"
                         className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-md border outline-none text-xs ${
                           isLight
                             ? 'bg-gray-50 border-gray-300 focus:border-blue-500'
@@ -2016,6 +2030,13 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
                         <span>Search</span>
                       </button>
                     </div>
+
+                    {lookupSource === 'itunes' && !itunesQuery.trim() && (
+                      <p className="text-[11px] text-amber-500 flex items-center gap-1">
+                        <AlertCircle className="w-3 h-3 shrink-0" />
+                        <span>Enter an album or artist name first to enable Apple iTunes search.</span>
+                      </p>
+                    )}
 
                     {itunesSearchError && (
                       <p className="text-[11px] text-amber-500">{itunesSearchError}</p>
