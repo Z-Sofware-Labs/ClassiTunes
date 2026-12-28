@@ -2946,6 +2946,10 @@ function hashString(str: string): string {
   // Track Counts for Sidebar (memoizes smart-playlist evaluations once per pass so folders never re-evaluate them)
   const trackCounts = useMemo(() => {
     const counts: Record<string, number> = {};
+    const existingTrackIds = new Set<string>();
+    for (let i = 0; i < tracks.length; i++) {
+      existingTrackIds.add(tracks[i].id);
+    }
     const smartCache = new Map<string, Track[]>();
     const childrenByParent = new Map<string, Playlist[]>();
     for (const pl of playlists) {
@@ -2977,7 +2981,9 @@ function hashString(str: string): string {
             } else if (ch.isSmart) {
               getSmartMatches(ch).forEach(t => trackIdSet.add(t.id));
             } else {
-              ch.trackIds.forEach(id => trackIdSet.add(id));
+              for (const id of ch.trackIds) {
+                if (existingTrackIds.has(id)) trackIdSet.add(id);
+              }
             }
           }
         };
@@ -2996,7 +3002,11 @@ function hashString(str: string): string {
         }
         counts[p.id] = topRatedCount;
       } else {
-        counts[p.id] = p.trackIds.length;
+        const seen = new Set<string>();
+        for (const id of p.trackIds) {
+          if (existingTrackIds.has(id)) seen.add(id);
+        }
+        counts[p.id] = seen.size;
       }
     });
     return counts;
