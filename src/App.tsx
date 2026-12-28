@@ -26,6 +26,7 @@ import { Upload, Music, Disc, X } from 'lucide-react';
 const EqualizerModal = lazy(() => import('./components/EqualizerModal').then(m => ({ default: m.EqualizerModal })));
 const VisualizerModal = lazy(() => import('./components/VisualizerModal').then(m => ({ default: m.VisualizerModal })));
 const GetInfoModal = lazy(() => import('./components/GetInfoModal').then(m => ({ default: m.GetInfoModal })));
+const GetSongInfoModal = lazy(() => import('./components/GetSongInfoModal').then(m => ({ default: m.GetSongInfoModal })));
 const SmartPlaylistModal = lazy(() => import('./components/SmartPlaylistModal').then(m => ({ default: m.SmartPlaylistModal })));
 const AboutModal = lazy(() => import('./components/AboutModal').then(m => ({ default: m.AboutModal })));
 const OptionsModal = lazy(() => import('./components/OptionsModal').then(m => ({ default: m.OptionsModal })));
@@ -1933,6 +1934,7 @@ export default function App() {
     setSearchQuery('');
   }, []);
   const [selectedTrackIds, setSelectedTrackIds] = useState<string[]>([]);
+  const [songInfoLookupTracks, setSongInfoLookupTracks] = useState<Track[] | null>(null);
   const [missingTrackIdsByView, setMissingTrackIdsByView] = useState<Record<string, Set<string>>>({});
   const missingTrackIdsByViewRef = useRef<Record<string, Set<string>>>(missingTrackIdsByView);
   missingTrackIdsByViewRef.current = missingTrackIdsByView;
@@ -5123,6 +5125,17 @@ function hashString(str: string): string {
         if (selected.length > 0) handleOpenGetInfo(selected.length === 1 ? selected[0] : selected, filteredTracks);
         break;
       }
+      case 'edit_get_song_info': {
+        if (!selectedAudioCd && !burnModalData) {
+          const selectedSet = new Set(selectedTrackIds);
+          const useChecks = visibleColumns.includes('checkbox') && checkedTrackIds.size > 0;
+          const targets = filteredTracks.filter(
+            t => selectedSet.has(t.id) || (useChecks && checkedTrackIds.has(t.id))
+          );
+          if (targets.length > 0) setSongInfoLookupTracks(targets);
+        }
+        break;
+      }
       case 'edit_select_all': setSelectedTrackIds(filteredTracks.map(t => t.id)); break;
       case 'edit_select_none': setSelectedTrackIds([]); break;
       case 'edit_delete': if (selectedTrackIds.length > 0) handleDeleteTracks(selectedTrackIds); break;
@@ -5313,6 +5326,22 @@ function hashString(str: string): string {
             onGetInfo={() => {
               const selected = filteredTracks.filter(t => selectedTrackIds.includes(t.id));
               if (selected.length > 0) handleOpenGetInfo(selected.length === 1 ? selected[0] : selected, filteredTracks);
+            }}
+            canGetSongInfo={
+              !selectedAudioCd &&
+              !burnModalData &&
+              (selectedTrackIds.length > 0 ||
+                (visibleColumns.includes('checkbox') &&
+                  checkedTrackIds.size > 0 &&
+                  filteredTracks.some(t => checkedTrackIds.has(t.id))))
+            }
+            onGetSongInfo={() => {
+              const selectedSet = new Set(selectedTrackIds);
+              const useChecks = visibleColumns.includes('checkbox') && checkedTrackIds.size > 0;
+              const targets = filteredTracks.filter(
+                t => selectedSet.has(t.id) || (useChecks && checkedTrackIds.has(t.id))
+              );
+              if (targets.length > 0) setSongInfoLookupTracks(targets);
             }}
             onSelectAll={() => setSelectedTrackIds(filteredTracks.map(t => t.id))}
             onSelectNone={() => setSelectedTrackIds([])}
@@ -6092,6 +6121,16 @@ function hashString(str: string): string {
             </div>
           </div>
         </div>
+      )}
+      {songInfoLookupTracks && songInfoLookupTracks.length > 0 && (
+        <Suspense fallback={null}>
+          <GetSongInfoModal
+            tracks={songInfoLookupTracks}
+            theme={theme}
+            onClose={() => setSongInfoLookupTracks(null)}
+            onApply={handleSaveTracks}
+          />
+        </Suspense>
       )}
     </div>
   );

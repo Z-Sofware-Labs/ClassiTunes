@@ -352,11 +352,16 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
   const [isResizingCol, setIsResizingCol] = useState(false);
   const isResizingColRef = useRef(false);
 
-  // MusicBrainz lookup state
+  // CD Info lookup state (MusicBrainz, Apple iTunes, or Both)
   const [isLookingUp, setIsLookingUp] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookupReleases, setLookupReleases] = useState<CdLookupRelease[]>([]);
   const [selectedReleaseIdx, setSelectedReleaseIdx] = useState<number>(0);
+  const [lookupSource, setLookupSource] = useState<'both' | 'musicbrainz' | 'itunes'>('both');
+  const [modalLookupStatus, setModalLookupStatus] = useState<{
+    type: 'info' | 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Ripping state (hydrated from App-level activeRipSession so switching views never loses progress!)
   const isThisDiscRipping = Boolean(
@@ -682,34 +687,48 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
     [cdDrive.label]
   );
 
-  const handleLookupMetadata = useCallback(async () => {
-    if (isLookingUp || isRipping) return;
-    setIsLookingUp(true);
-    setLookupError(null);
-    setRipMessage(null);
-    try {
-      const releases = await lookupCdMetadata(cdDrive.discId, cdDrive.toc);
-      setLookupReleases(releases);
-      if (releases.length === 0) {
-        setLookupError('No matching album found in MusicBrainz for this disc. You can edit any cell inline below.');
-      } else {
-        setSelectedReleaseIdx(0);
-        applyRelease(releases[0]);
+  const handleLookupMetadata = useCallback(
+    async (enrichWithItunes: boolean = true) => {
+      if (isLookingUp || isRipping) return;
+      setIsLookingUp(true);
+      setLookupError(null);
+      setModalLookupStatus(null);
+      setRipMessage(null);
+      try {
+        const releases = await lookupCdMetadata(cdDrive.discId, cdDrive.toc, enrichWithItunes);
+        setLookupReleases(releases);
+        if (releases.length === 0) {
+          const msg = 'No matching album found in MusicBrainz for this disc. Try searching Apple iTunes or enter info manually below.';
+          setLookupError(msg);
+          setModalLookupStatus({ type: 'error', text: msg });
+        } else {
+          setSelectedReleaseIdx(0);
+          const top = releases[0];
+          applyRelease(top);
+          setCdInfoDraft({
+            albumTitle: top.title || cdDrive.label || 'Audio CD',
+            albumArtist: top.artist || 'Unknown Artist',
+            genre: top.genre || '',
+            year: top.year ? String(top.year) : '',
+            coverUrl: top.coverUrl || '',
+          });
+          setModalLookupStatus({
+            type: 'success',
+            text: enrichWithItunes
+              ? `Found "${top.title}" via MusicBrainz + Apple iTunes.`
+              : `Found "${top.title}" via MusicBrainz.`,
+          });
+        }
+      } catch (e: any) {
+        const msg = typeof e === 'string' ? e : e?.message || 'MusicBrainz lookup failed.';
+        setLookupError(msg);
+        setModalLookupStatus({ type: 'error', text: msg });
+      } finally {
+        setIsLookingUp(false);
       }
-    } catch (e: any) {
-      setLookupError(typeof e === 'string' ? e : e?.message || 'MusicBrainz lookup failed.');
-    } finally {
-      setIsLookingUp(false);
-    }
-  }, [applyRelease, cdDrive.discId, isLookingUp, isRipping]);
-
-  // Trigger lookup when invoked from MenuBar or Sidebar right-click menu
-  useEffect(() => {
-    if (lookupTrigger > lastLookupTriggerRef.current) {
-      lastLookupTriggerRef.current = lookupTrigger;
-      void handleLookupMetadata();
-    }
-  }, [lookupTrigger, handleLookupMetadata]);
+    },
+    [applyRelease, cdDrive.discId, cdDrive.label, cdDrive.toc, isLookingUp, isRipping]
+  );
 
   const openCdInfoModal = useCallback(() => {
     setCdInfoDraft({
@@ -719,11 +738,27 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
       year,
       coverUrl,
     });
-    setItunesQuery('');
+    const hasCustomArtist =
+      albumArtist.trim().length > 0 && albumArtist.trim().toLowerCase() !== 'unknown artist';
+    const hasCustomAlbum =
+      albumTitle.trim().length > 0 && !albumTitle.trim().toLowerCase().startsWith('audio cd');
+    const prefill = [hasCustomArtist ? albumArtist.trim() : '', hasCustomAlbum ? albumTitle.trim() : '']
+      .filter(Boolean)
+      .join(' ');
+    setItunesQuery(prefill);
     setItunesResults([]);
     setItunesSearchError(null);
+    setModalLookupStatus(null);
     setIsCdInfoModalOpen(true);
   }, [albumArtist, albumTitle, coverUrl, genre, year]);
+
+  // Open CD Info dialog when invoked from MenuBar or Sidebar right-click menu
+  useEffect(() => {
+    if (lookupTrigger > lastLookupTriggerRef.current) {
+      lastLookupTriggerRef.current = lookupTrigger;
+      openCdInfoModal();
+    }
+  }, [lookupTrigger, openCdInfoModal]);
 
   const handleSearchItunes = async () => {
     const q = itunesQuery.trim();
@@ -1219,7 +1254,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
         className="hidden"
       />
 
-      {/* Slim iTunes-style Top Strip: Get Music Info on Left, Ripping Status in Center, Rip Settings + Rip on Right */}
+      {/* Slim iTunes-style Top Strip: Get CD Info on Left, Ripping Status in Center, Rip Settings + Rip on Right */}
       <div
         className={`px-4 py-2 border-b shrink-0 flex items-center justify-between gap-3 ${
           isLight
@@ -1230,17 +1265,17 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => void handleLookupMetadata()}
-            disabled={isLookingUp || isRipping}
+            onClick={openCdInfoModal}
+            disabled={isRipping}
             className={`px-2.5 py-1 rounded-md border text-[11px] font-medium flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:opacity-40 ${
               isLight
                 ? 'bg-white hover:bg-gray-100 border-gray-300 text-gray-700'
                 : 'bg-[#252529] hover:bg-[#303036] border-[#3a3a40] text-gray-200'
             }`}
-            title="Look up CD track names and album info from MusicBrainz"
+            title="Open CD Info to look up or edit album metadata"
           >
-            {isLookingUp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
-            <span>{isLookingUp ? 'Looking up…' : 'Get Music Info'}</span>
+            <Info className="w-3.5 h-3.5" />
+            <span>Get CD Info</span>
           </button>
 
           {lookupReleases.length > 1 && !isRipping && (
@@ -1826,104 +1861,214 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
             </div>
 
             <div className="p-4 space-y-3">
-              {/* Apple iTunes Album Search */}
+              {/* Automatic Online Lookup (MusicBrainz / Apple iTunes / Both) */}
               <div
                 className={`p-2.5 rounded-lg border space-y-2 ${
                   isLight ? 'bg-white border-gray-300' : 'bg-[#151518] border-[#303036]'
                 }`}
               >
-                <label className="block font-semibold text-[11px]">
-                  Search Apple iTunes (Album or Artist)
-                </label>
-                <div className="flex gap-1.5">
-                  <input
-                    type="text"
-                    value={itunesQuery}
-                    onChange={(e) => setItunesQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleSearchItunes();
-                      }
+                <div className="flex items-center gap-1.5">
+                  <label className="font-semibold text-[11px] shrink-0">
+                    Lookup
+                  </label>
+                  <select
+                    value={lookupSource}
+                    onChange={(e) => {
+                      setLookupSource(e.target.value as 'both' | 'musicbrainz' | 'itunes');
+                      setModalLookupStatus(null);
+                      setItunesSearchError(null);
                     }}
-                    placeholder="e.g. Eraserheads Ultraelectromagneticpop"
-                    className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-md border outline-none text-xs ${
+                    className={`flex-1 min-w-0 px-2 py-1.5 rounded-md border outline-none text-[11px] font-medium ${
                       isLight
-                        ? 'bg-gray-50 border-gray-300 focus:border-blue-500'
-                        : 'bg-[#101012] border-[#3a3a40] focus:border-cyan-500'
+                        ? 'bg-gray-50 border-gray-300 focus:border-blue-500 text-gray-800'
+                        : 'bg-[#101012] border-[#3a3a40] focus:border-cyan-500 text-gray-200'
                     }`}
-                  />
+                  >
+                    <option value="both">Both (MusicBrainz + Apple iTunes)</option>
+                    <option value="musicbrainz">MusicBrainz (Auto DiscID)</option>
+                    <option value="itunes">Apple iTunes (Album / Artist)</option>
+                  </select>
                   <button
                     type="button"
-                    disabled={isSearchingItunes || !itunesQuery.trim()}
-                    onClick={() => void handleSearchItunes()}
-                    className={`px-3 py-1.5 rounded-md text-[11px] font-semibold text-white flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40 ${
+                    disabled={
+                      isRipping ||
+                      (lookupSource === 'itunes'
+                        ? isSearchingItunes || !itunesQuery.trim()
+                        : isLookingUp)
+                    }
+                    onClick={() => {
+                      if (lookupSource === 'itunes') {
+                        void handleSearchItunes();
+                      } else {
+                        void handleLookupMetadata(lookupSource === 'both');
+                      }
+                    }}
+                    title={
+                      lookupSource === 'itunes'
+                        ? 'Search Apple iTunes'
+                        : lookupSource === 'both'
+                        ? 'Auto-search CD via MusicBrainz + Apple iTunes'
+                        : 'Auto-search CD via MusicBrainz'
+                    }
+                    className={`p-1.5 rounded-md text-white flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 transition-colors ${
                       isLight ? 'bg-blue-600 hover:bg-blue-700' : 'bg-cyan-600 hover:bg-cyan-500'
                     }`}
                   >
-                    {isSearchingItunes ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
-                    <span>Search</span>
+                    {(lookupSource === 'itunes' ? isSearchingItunes : isLookingUp) ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Search className="w-3.5 h-3.5" />
+                    )}
                   </button>
                 </div>
 
-                {itunesSearchError && (
-                  <p className="text-[11px] text-amber-500">{itunesSearchError}</p>
+                {(lookupSource === 'musicbrainz' || lookupSource === 'both') && lookupReleases.length > 1 && (
+                  <select
+                    value={selectedReleaseIdx}
+                    onChange={(e) => {
+                      const idx = Number(e.target.value);
+                      setSelectedReleaseIdx(idx);
+                      const rel = lookupReleases[idx];
+                      if (rel) {
+                        applyRelease(rel);
+                        setCdInfoDraft({
+                          albumTitle: rel.title || cdDrive.label || 'Audio CD',
+                          albumArtist: rel.artist || 'Unknown Artist',
+                          genre: rel.genre || '',
+                          year: rel.year ? String(rel.year) : '',
+                          coverUrl: rel.coverUrl || '',
+                        });
+                      }
+                    }}
+                    className={`w-full px-2 py-1 rounded-md border text-[11px] outline-none ${
+                      isLight
+                        ? 'bg-gray-50 border-gray-300 text-gray-800'
+                        : 'bg-[#101012] border-[#3a3a40] text-gray-200'
+                    }`}
+                    title="Select matching MusicBrainz release"
+                  >
+                    {lookupReleases.map((rel, idx) => (
+                      <option key={rel.mbid || idx} value={idx}>
+                        {rel.title} {rel.year ? `(${rel.year})` : ''}
+                      </option>
+                    ))}
+                  </select>
                 )}
 
-                {itunesResults.length > 0 && (
-                  <div className="max-h-44 overflow-y-auto space-y-1 pt-1">
-                    {itunesResults.map((alb) => {
-                      const exactMatch = alb.trackCount === rows.length;
-                      const isApplying = applyingItunesId === alb.collectionId;
-                      return (
-                        <button
-                          key={alb.collectionId}
-                          type="button"
-                          disabled={applyingItunesId !== null}
-                          onClick={() => void handleApplyItunesAlbum(alb)}
-                          className={`w-full p-1.5 rounded-md border flex items-center gap-2.5 text-left transition-colors cursor-pointer disabled:opacity-50 ${
-                            isLight
-                              ? 'bg-gray-50 hover:bg-blue-50 border-gray-200 hover:border-blue-300'
-                              : 'bg-[#1c1c20] hover:bg-cyan-950/40 border-[#2e2e34] hover:border-cyan-700'
-                          }`}
-                        >
-                          {alb.artworkUrl ? (
-                            <img
-                              src={alb.artworkUrl}
-                              alt=""
-                              className="w-9 h-9 rounded object-cover shrink-0"
-                            />
-                          ) : (
-                            <div className="w-9 h-9 rounded bg-black/20 flex items-center justify-center shrink-0">
-                              <Disc className="w-4 h-4 opacity-50" />
-                            </div>
-                          )}
-                          <div className="flex-1 min-w-0">
-                            <div className="font-semibold truncate text-[11px]">{alb.title}</div>
-                            <div className={`text-[10px] truncate ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
-                              {alb.artist} {alb.year ? `· ${alb.year}` : ''} {alb.genre ? `· ${alb.genre}` : ''}
-                            </div>
-                          </div>
-                          <div className="shrink-0 text-right">
-                            {isApplying ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-500" />
-                            ) : (
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
-                                  exactMatch
-                                    ? 'bg-emerald-500/20 text-emerald-500 font-semibold'
-                                    : isLight
-                                    ? 'bg-gray-200 text-gray-600'
-                                    : 'bg-white/10 text-gray-400'
-                                }`}
-                              >
-                                {alb.trackCount} trk
-                              </span>
-                            )}
-                          </div>
-                        </button>
-                      );
-                    })}
+                {modalLookupStatus && (
+                  <p
+                    className={`text-[11px] ${
+                      modalLookupStatus.type === 'success'
+                        ? 'text-emerald-500'
+                        : modalLookupStatus.type === 'error'
+                        ? 'text-amber-500'
+                        : isLight
+                        ? 'text-blue-600'
+                        : 'text-cyan-400'
+                    }`}
+                  >
+                    {modalLookupStatus.text}
+                  </p>
+                )}
+
+                {(lookupSource === 'itunes' || lookupSource === 'both') && (
+                  <div className="space-y-1.5 pt-0.5">
+                    {lookupSource === 'both' && (
+                      <label className={`block text-[10px] font-medium ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+                        Or search Apple iTunes by Album / Artist:
+                      </label>
+                    )}
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={itunesQuery}
+                        onChange={(e) => setItunesQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSearchItunes();
+                          }
+                        }}
+                        placeholder="e.g. Eraserheads Ultraelectromagneticpop"
+                        className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-md border outline-none text-xs ${
+                          isLight
+                            ? 'bg-gray-50 border-gray-300 focus:border-blue-500'
+                            : 'bg-[#101012] border-[#3a3a40] focus:border-cyan-500'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        disabled={isSearchingItunes || !itunesQuery.trim()}
+                        onClick={() => void handleSearchItunes()}
+                        className={`px-3 py-1.5 rounded-md text-[11px] font-semibold text-white flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40 ${
+                          isLight ? 'bg-blue-600 hover:bg-blue-700' : 'bg-cyan-600 hover:bg-cyan-500'
+                        }`}
+                      >
+                        {isSearchingItunes ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                        <span>Search</span>
+                      </button>
+                    </div>
+
+                    {itunesSearchError && (
+                      <p className="text-[11px] text-amber-500">{itunesSearchError}</p>
+                    )}
+
+                    {itunesResults.length > 0 && (
+                      <div className="max-h-40 overflow-y-auto space-y-1 pt-1">
+                        {itunesResults.map((alb) => {
+                          const exactMatch = alb.trackCount === rows.length;
+                          const isApplying = applyingItunesId === alb.collectionId;
+                          return (
+                            <button
+                              key={alb.collectionId}
+                              type="button"
+                              disabled={applyingItunesId !== null}
+                              onClick={() => void handleApplyItunesAlbum(alb)}
+                              className={`w-full p-1.5 rounded-md border flex items-center gap-2.5 text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                                isLight
+                                  ? 'bg-gray-50 hover:bg-blue-50 border-gray-200 hover:border-blue-300'
+                                  : 'bg-[#1c1c20] hover:bg-cyan-950/40 border-[#2e2e34] hover:border-cyan-700'
+                              }`}
+                            >
+                              {alb.artworkUrl ? (
+                                <img
+                                  src={alb.artworkUrl}
+                                  alt=""
+                                  className="w-9 h-9 rounded object-cover shrink-0"
+                                />
+                              ) : (
+                                <div className="w-9 h-9 rounded bg-black/20 flex items-center justify-center shrink-0">
+                                  <Disc className="w-4 h-4 opacity-50" />
+                                </div>
+                              )}
+                              <div className="flex-1 min-w-0">
+                                <div className="font-semibold truncate text-[11px]">{alb.title}</div>
+                                <div className={`text-[10px] truncate ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+                                  {alb.artist} {alb.year ? `· ${alb.year}` : ''} {alb.genre ? `· ${alb.genre}` : ''}
+                                </div>
+                              </div>
+                              <div className="shrink-0 text-right">
+                                {isApplying ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-500" />
+                                ) : (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                                      exactMatch
+                                        ? 'bg-emerald-500/20 text-emerald-500 font-semibold'
+                                        : isLight
+                                        ? 'bg-gray-200 text-gray-600'
+                                        : 'bg-white/10 text-gray-400'
+                                    }`}
+                                  >
+                                    {alb.trackCount} trk
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

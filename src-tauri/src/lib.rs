@@ -3173,12 +3173,14 @@ fn build_native_global_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu
 
     // Edit Menu
     let edit_get_info = mi("edit_get_info", "Get Info", Some("CmdOrCtrl+I"))?;
+    let edit_get_song_info = mi("edit_get_song_info", "Get Song Info…", None)?;
     let edit_select_all = mi("edit_select_all", "Select All", Some("CmdOrCtrl+A"))?;
     let edit_select_none = mi("edit_select_none", "Select None", None)?;
     let edit_delete = mi("edit_delete", "Remove / Delete Selected", None)?;
     let edit_check_all = mi("edit_check_all", "Toggle Check All", None)?;
     let mut edit_builder = SubmenuBuilder::new(app, "Edit")
         .item(&edit_get_info)
+        .item(&edit_get_song_info)
         .separator()
         .item(&PredefinedMenuItem::cut(app, None)?)
         .item(&PredefinedMenuItem::copy(app, None)?)
@@ -3486,6 +3488,7 @@ pub fn run() {
             cd_ripper::cancel_cd_rip,
             cd_ripper::prepare_cd_track_for_playback,
             cd_ripper::lookup_cd_metadata,
+            cd_ripper::lookup_song_metadata,
             cd_ripper::search_itunes_albums,
             cd_ripper::fetch_itunes_album_tracks,
             cd_ripper::cache_cd_cover_image,

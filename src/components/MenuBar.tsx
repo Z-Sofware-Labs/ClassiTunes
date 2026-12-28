@@ -33,6 +33,8 @@ export interface MenuBarProps {
   // Edit
   hasSelection: boolean;
   onGetInfo: () => void;
+  canGetSongInfo?: boolean;
+  onGetSongInfo?: () => void;
   onSelectAll: () => void;
   onSelectNone: () => void;
   onDeleteSelected: () => void;
@@ -220,6 +222,12 @@ const MenuBarComponent: React.FC<MenuBarProps> = (props) => {
           shortcut: `${mod}I`,
           disabled: !props.hasSelection,
           onClick: props.onGetInfo,
+        },
+        {
+          type: 'action',
+          label: 'Get Song Info…',
+          disabled: !props.canGetSongInfo,
+          onClick: () => props.onGetSongInfo?.(),
         },
         { type: 'separator' },
         { type: 'action', label: 'Select All', shortcut: `${mod}A`, onClick: props.onSelectAll },

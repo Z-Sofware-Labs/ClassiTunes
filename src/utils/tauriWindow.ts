@@ -1933,10 +1933,48 @@ export async function prepareCdTrackForPlayback(
   });
 }
 
-export async function lookupCdMetadata(discId: string, toc?: string): Promise<CdLookupRelease[]> {
+export async function lookupCdMetadata(
+  discId: string,
+  toc?: string,
+  enrichItunes: boolean = true
+): Promise<CdLookupRelease[]> {
   if (!isTauri()) return [];
   const { invoke } = await import('@tauri-apps/api/core');
-  return await invoke<CdLookupRelease[]>('lookup_cd_metadata', { discId, toc: toc ?? null });
+  return await invoke<CdLookupRelease[]>('lookup_cd_metadata', {
+    discId,
+    toc: toc ?? null,
+    enrichItunes,
+  });
+}
+
+export interface SongMetadataMatch {
+  source: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumArtist?: string | null;
+  genre?: string | null;
+  year?: number | null;
+  trackNumber?: number | null;
+  trackTotal?: number | null;
+  discNumber?: number | null;
+  coverUrl?: string | null;
+}
+
+export async function lookupSongMetadata(
+  title: string,
+  artist: string | undefined,
+  album: string | undefined,
+  source: 'both' | 'musicbrainz' | 'itunes' = 'both'
+): Promise<SongMetadataMatch | null> {
+  if (!isTauri()) return null;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return await invoke<SongMetadataMatch | null>('lookup_song_metadata', {
+    title,
+    artist: artist ?? null,
+    album: album ?? null,
+    source,
+  });
 }
 
 export async function searchItunesAlbums(query: string, trackCount?: number): Promise<ItunesAlbumResult[]> {
