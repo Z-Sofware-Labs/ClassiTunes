@@ -94,6 +94,28 @@ const HeaderBarComponent: React.FC<HeaderBarProps> = ({
 
   const isLight = theme === 'light';
 
+  const formatTransferLabel = (p: DeviceSyncProgressInfo): string => {
+    const devName = p.deviceName || 'Device';
+    const isStopping =
+      p.title === 'Sync stopped' ||
+      p.title === 'Stopping sync...' ||
+      p.title === 'CD rip stopped' ||
+      p.title === 'Stopping CD rip...' ||
+      p.title === 'Burn stopped' ||
+      p.title === 'Stopping burn...';
+
+    if (devName === 'Audio CD') {
+      if (isStopping) return 'Stopping CD Rip';
+      return p.isComplete ? 'Finished Ripping Audio CD' : 'Ripping Audio CD';
+    }
+    if (devName === 'CD Burner') {
+      if (isStopping) return 'Stopping CD Burn';
+      return p.isComplete ? 'Finished Burning CD' : 'Burning CD';
+    }
+    if (isStopping) return `Stopping sync "${devName}"`;
+    return p.isComplete ? `Finished syncing "${devName}"` : `Updating "${devName}"`;
+  };
+
   useEffect(() => {
     const unsubTime = audioEngine.onTimeUpdate(() => {
       if (!isDraggingSeek) {
@@ -591,15 +613,9 @@ const HeaderBarComponent: React.FC<HeaderBarProps> = ({
                         {deviceSyncProgress && deviceSyncProgress.active ? (
                           <>
                             <span className={`truncate font-semibold ${isLight ? 'text-gray-900' : 'text-white'}`}>
-                              {deviceSyncProgress.isComplete
-                                ? (deviceSyncProgress.title === 'Sync stopped' || deviceSyncProgress.title === 'Stopping sync...'
-                                    ? `Stopping sync "${deviceSyncProgress.deviceName || 'Device'}"`
-                                    : `Finished syncing "${deviceSyncProgress.deviceName || 'Device'}"`)
-                                : (deviceSyncProgress.title === 'Stopping sync...'
-                                    ? `Stopping sync "${deviceSyncProgress.deviceName || 'Device'}"`
-                                    : `Updating "${deviceSyncProgress.deviceName || 'Device'}"`)}
+                              {formatTransferLabel(deviceSyncProgress)}
                             </span>
-                            {!deviceSyncProgress.isComplete && deviceSyncProgress.total > 0 && deviceSyncProgress.title !== 'Stopping sync...' && (
+                            {!deviceSyncProgress.isComplete && deviceSyncProgress.total > 0 && !deviceSyncProgress.title.startsWith('Stopping') && (
                               <span className={`text-[10px] tabular-nums shrink-0 font-medium ${isLight ? 'text-gray-600' : 'text-gray-300'}`}>
                                 ({deviceSyncProgress.current} of {deviceSyncProgress.total})
                               </span>
@@ -699,15 +715,9 @@ const HeaderBarComponent: React.FC<HeaderBarProps> = ({
                     {deviceSyncProgress && deviceSyncProgress.active ? (
                       <>
                         <span className={`truncate font-semibold ${isLight ? 'text-gray-900' : 'text-white'}`}>
-                          {deviceSyncProgress.isComplete
-                            ? (deviceSyncProgress.title === 'Sync stopped' || deviceSyncProgress.title === 'Stopping sync...'
-                                ? `Stopping sync "${deviceSyncProgress.deviceName || 'Device'}"`
-                                : `Finished syncing "${deviceSyncProgress.deviceName || 'Device'}"`)
-                            : (deviceSyncProgress.title === 'Stopping sync...'
-                                ? `Stopping sync "${deviceSyncProgress.deviceName || 'Device'}"`
-                                : `Updating "${deviceSyncProgress.deviceName || 'Device'}"`)}
+                          {formatTransferLabel(deviceSyncProgress)}
                         </span>
-                        {!deviceSyncProgress.isComplete && deviceSyncProgress.total > 0 && deviceSyncProgress.title !== 'Stopping sync...' && (
+                        {!deviceSyncProgress.isComplete && deviceSyncProgress.total > 0 && !deviceSyncProgress.title.startsWith('Stopping') && (
                           <span className={`text-[10px] tabular-nums shrink-0 font-medium ${isLight ? 'text-gray-600' : 'text-gray-300'}`}>
                             ({deviceSyncProgress.current} of {deviceSyncProgress.total})
                           </span>

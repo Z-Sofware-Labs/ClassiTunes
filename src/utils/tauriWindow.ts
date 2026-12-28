@@ -1954,6 +1954,17 @@ export async function fetchItunesAlbumTracks(collectionId: number): Promise<CdLo
   return await invoke<CdLookupRelease>('fetch_itunes_album_tracks', { collectionId });
 }
 
+export async function cacheCdCoverImage(imageSource: string): Promise<string | null> {
+  if (!isTauri()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<string>('cache_cd_cover_image', { imageSource });
+  } catch (e) {
+    console.warn('cache_cd_cover_image failed:', e);
+    return null;
+  }
+}
+
 export async function ripAudioCd(payload: CdRipPayload): Promise<CdRipResult> {
   if (!isTauri()) throw new Error('Audio CD ripping is only available in the desktop app.');
   const { invoke } = await import('@tauri-apps/api/core');

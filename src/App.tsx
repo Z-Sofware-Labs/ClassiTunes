@@ -17,7 +17,7 @@ import { exportPlaylistToDesktopCsv } from './utils/csvExport';
 import { exportPlaylistToM3u, pickAndReadM3uFile, parseM3uEntries, M3uEntry } from './utils/m3uExport';
 import { isInternalDragActive, resetDragCursor, CUSTOM_DROP_PLAYLIST_EVENT, CUSTOM_DROP_DEVICE_EVENT, AUTO_EXPAND_FOLDER_EVENT } from './utils/customDrag';
 import { ContextMenu, ContextMenuState } from './components/ContextMenu';
-import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, AudioCdDrive, CdBurnerDrive, CdBurnProgressEvent, listConnectedDevices, listAudioCds, listCdBurners, cancelCdBurn, ejectAudioCd, prepareCdTrackForPlayback, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, convertWmaToM4a, installFfmpeg, SyncProgressEvent, enterMiniPlayerWindow, exitMiniPlayerWindow, setMiniPlayerAlwaysOnTop, pickTauriFiles, pickTauriDirectory, openFileLocation, openLogDirectory, tauriMinimize, tauriMaximize, tauriClose } from './utils/tauriWindow';
+import { setupWindowStatePersistence, setPlaybackSleepInhibit, isTauri, processDroppedPaths, organizeTauriMusicFile, relocateTauriMusicFile, deleteTauriFile, deleteTauriFilesBatch, writeTauriMusicMetadata, scanTauriDirectory, readTauriMusicMetadataBatch, batchStatFiles, logToFile, resolveNativeCoverUrl, resolveNativeCoverUrlSync, dbUpdateTrackRating, dbDeleteTracks, dbUpdateTracksDurationBatch, dbCompactJournal, updateTaskbarThumbnailToolbar, Mp3Device, AudioCdDrive, CdBurnerDrive, CdBurnProgressEvent, CdRipProgressEvent, listConnectedDevices, listAudioCds, listCdBurners, cancelCdBurn, cancelCdRip, ejectAudioCd, prepareCdTrackForPlayback, listDeviceContents, ejectDevice, syncTracksToDevice, cancelDeviceSync, convertWmaToM4a, installFfmpeg, SyncProgressEvent, enterMiniPlayerWindow, exitMiniPlayerWindow, setMiniPlayerAlwaysOnTop, pickTauriFiles, pickTauriDirectory, openFileLocation, openLogDirectory, tauriMinimize, tauriMaximize, tauriClose } from './utils/tauriWindow';
 import { platformInfo } from './utils/platform';
 import { hydrateTrackMedia, saveTracksMetadata, upsertTracksMetadata, getTracksMetadata, deleteMediaFile, clearAllMediaStorage, getCachedArtwork, setCachedArtwork, clearCachedArtwork, getAlbumArtworkCacheKey, dataURLtoBlob, saveMediaFile, savePlaybackMetadata, getAllPlaybackMetadata, deletePlaybackMetadata, trimArtworkBlobs, internTrackStrings, extractPlaybackMetadataFromTracks } from './services/mediaStorage';
 import { Upload, Music, Disc, X } from 'lucide-react';
@@ -32,6 +32,51 @@ const OptionsModal = lazy(() => import('./components/OptionsModal').then(m => ({
 const DeviceManagerView = lazy(() => import('./components/DeviceManagerView').then(m => ({ default: m.DeviceManagerView })));
 const AudioCdView = lazy(() => import('./components/AudioCdView').then(m => ({ default: m.AudioCdView })));
 const BurnCdView = lazy(() => import('./components/BurnCdView').then(m => ({ default: m.BurnCdView })));
+
+/** Plays a classic iTunes-inspired ascending chime when CD ripping, CD burning, or device syncing completes. */
+let lastChimePlayedAt = 0;
+function playCompletionChime(): void {
+  const nowMs = Date.now();
+  if (nowMs - lastChimePlayedAt < 1500) return; // debounce
+  lastChimePlayedAt = nowMs;
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime + 0.02;
+    const notes = [
+      { freq: 523.25, start: 0.0, dur: 0.32, gain: 0.14 },
+      { freq: 659.25, start: 0.11, dur: 0.34, gain: 0.14 },
+      { freq: 783.99, start: 0.22, dur: 0.38, gain: 0.15 },
+      { freq: 1046.5, start: 0.33, dur: 0.65, gain: 0.13 },
+    ];
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const overtone = ctx.createOscillator();
+      const env = ctx.createGain();
+      const overtoneGain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, now + n.start);
+      overtone.type = 'triangle';
+      overtone.frequency.setValueAtTime(n.freq * 2, now + n.start);
+      overtoneGain.gain.setValueAtTime(0.18, now + n.start);
+      env.gain.setValueAtTime(0.0001, now + n.start);
+      env.gain.exponentialRampToValueAtTime(n.gain, now + n.start + 0.015);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
+      osc.connect(env);
+      overtone.connect(overtoneGain);
+      overtoneGain.connect(env);
+      env.connect(ctx.destination);
+      osc.start(now + n.start);
+      overtone.start(now + n.start);
+      osc.stop(now + n.start + n.dur + 0.02);
+      overtone.stop(now + n.start + n.dur + 0.02);
+    }
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 1250);
+  } catch {}
+}
 
 export default function App() {
   const isMac = platformInfo.isMacOS;
@@ -349,6 +394,17 @@ export default function App() {
   const [loadingCdTrackNumber, setLoadingCdTrackNumber] = useState<number | null>(null);
   const [cdLookupTrigger, setCdLookupTrigger] = useState<number>(0);
   const [cdInfoTrigger, setCdInfoTrigger] = useState<number>(0);
+  const [cdRipSession, setCdRipSession] = useState<{
+    isRipping: boolean;
+    discId: string | null;
+    progress: CdRipProgressEvent | null;
+    completedTracks: number[];
+  }>({
+    isRipping: false,
+    discId: null,
+    progress: null,
+    completedTracks: [],
+  });
   const [hasCdBurner, setHasCdBurner] = useState<boolean>(false);
   const [blankBurners, setBlankBurners] = useState<CdBurnerDrive[]>([]);
   const [burnModalData, setBurnModalData] = useState<{ playlistName: string; tracks: Track[]; burnerId?: string } | null>(null);
@@ -378,6 +434,10 @@ export default function App() {
   const selectedPlaylistIdRef = useRef<string>('lib_all');
   const activeSyncDeviceRef = useRef<Mp3Device | null>(null);
   const [deviceSyncProgress, setDeviceSyncProgress] = useState<DeviceSyncProgressInfo | null>(null);
+  const importedRippedPathsRef = useRef<Set<string>>(new Set());
+  const handleImportFilesRef = useRef<
+    (inputFiles: FileList | File[] | string[] | null | undefined, targetPlaylistId?: string, skipDuplicateCheck?: boolean, silent?: boolean) => Promise<void>
+  >(async () => {});
 
   // Sync Progress Event Listener for LCD Main Player Display
   useEffect(() => {
@@ -389,6 +449,7 @@ export default function App() {
 
     let unlisten: (() => void) | null = null;
     let unlistenBurn: (() => void) | null = null;
+    let unlistenRip: (() => void) | null = null;
     let rafId: number | null = null;
     let latestEvent: SyncProgressEvent | null = null;
 
@@ -410,6 +471,9 @@ export default function App() {
             });
 
             if (p.isComplete) {
+              if (p.totalTracks > 0 && p.currentTitle !== 'Sync stopped' && p.currentTitle !== 'Stopping sync...') {
+                playCompletionChime();
+              }
               setTimeout(() => {
                 setDeviceSyncProgress(null);
               }, 2500);
@@ -439,11 +503,59 @@ export default function App() {
             isComplete: p.isComplete,
           });
           if (p.isComplete) {
+            if (p.phase !== 'error') {
+              playCompletionChime();
+            }
             setTimeout(() => {
               setDeviceSyncProgress(null);
             }, 3000);
           }
         }).then(un => { unlistenBurn = un; });
+
+        // Immediately import each finished CD track into the Library as soon as it finishes ripping
+        // and keep rip progress alive across view switches + mirrored in the top LCD bar.
+        listen<CdRipProgressEvent>('cd-rip-progress', (event) => {
+          const p = event.payload;
+          setCdRipSession((prev) => {
+            const nextCompleted =
+              (p.phase === 'complete' || p.isComplete) && p.trackNumber > 0
+                ? Array.from(new Set([...prev.completedTracks, p.trackNumber]))
+                : prev.completedTracks;
+            return {
+              ...prev,
+              isRipping: !p.isComplete,
+              progress: p,
+              completedTracks: nextCompleted,
+            };
+          });
+
+          setDeviceSyncProgress({
+            active: true,
+            current: p.currentIndex,
+            total: Math.max(1, p.totalTracks),
+            title: p.isComplete
+              ? `CD rip complete (${p.totalTracks} tracks)`
+              : `Ripping ${p.trackTitle} (${p.phase} ${p.trackPercent}%)`,
+            deviceName: 'Audio CD',
+            isComplete: p.isComplete,
+          });
+          if (p.isComplete) {
+            if (p.totalTracks > 0) {
+              playCompletionChime();
+            }
+            setTimeout(() => {
+              setDeviceSyncProgress(null);
+            }, 3000);
+          }
+
+          if (p.rippedFilePath && p.rippedFilePath.trim().length > 0) {
+            const norm = p.rippedFilePath.trim().toLowerCase();
+            if (!importedRippedPathsRef.current.has(norm)) {
+              importedRippedPathsRef.current.add(norm);
+              void handleImportFilesRef.current([p.rippedFilePath], undefined, true, true);
+            }
+          }
+        }).then(un => { unlistenRip = un; });
       }).catch(() => {});
     }
 
@@ -452,6 +564,7 @@ export default function App() {
       window.removeEventListener('classitunes:device-sync-progress', handleCustomSync);
       if (unlisten) unlisten();
       if (unlistenBurn) unlistenBurn();
+      if (unlistenRip) unlistenRip();
     };
   }, [selectedDevice?.name]);
 
@@ -667,6 +780,12 @@ export default function App() {
   };
 
   const handleStopDeviceSync = async () => {
+    if (deviceSyncProgress?.deviceName === 'Audio CD') {
+      setDeviceSyncProgress(prev => prev ? { ...prev, isComplete: false, title: 'Stopping CD rip...' } : null);
+      await cancelCdRip();
+      setDeviceSyncProgress(prev => prev ? { ...prev, isComplete: true, title: 'CD rip stopped' } : null);
+      return;
+    }
     if (deviceSyncProgress?.deviceName === 'CD Burner') {
       setDeviceSyncProgress(prev => prev ? { ...prev, isComplete: false, title: 'Stopping burn...' } : null);
       await cancelCdBurn();
@@ -3942,7 +4061,8 @@ function hashString(str: string): string {
   const handleImportFiles = async (
     inputFiles: FileList | File[] | string[] | null | undefined,
     targetPlaylistId?: string,
-    skipDuplicateCheck = false
+    skipDuplicateCheck = false,
+    silent = false
   ) => {
     if (!inputFiles) return;
 
@@ -4067,15 +4187,17 @@ function hashString(str: string): string {
       }
     }
 
-    // Immediately trigger importing UI so screen doesn't freeze
+    // Immediately trigger importing UI so screen doesn't freeze (skipped for silent background CD track imports)
     cancelImportRef.current = false;
-    flushSync(() => {
-      setIsImportingFiles(true);
-      setImportProgress(prev => prev || { current: 0, total: 0, statusText: 'Preparing audio files for import...' });
-    });
+    if (!silent) {
+      flushSync(() => {
+        setIsImportingFiles(true);
+        setImportProgress(prev => prev || { current: 0, total: 0, statusText: 'Preparing audio files for import...' });
+      });
 
-    // Yield to allow browser to render loading modal on screen immediately
-    await new Promise(r => setTimeout(r, 20));
+      // Yield to allow browser to render loading modal on screen immediately
+      await new Promise(r => setTimeout(r, 20));
+    }
 
     // Automatically convert .wma files to .m4a on import with live LCD panel status
     if (isTauri() && pathsArray.length > 0) {
@@ -4394,16 +4516,19 @@ function hashString(str: string): string {
         }
       }
 
-      // Once music is imported, play the top song (index 0 of sorted library)
+      // Once music is imported, play the top song (index 0 of sorted library) — skip for silent background CD imports
       const topSong = finalSortedLibrary[0] || allNewlyParsed[0];
-      if (topSong && !currentTrack) {
+      if (!silent && topSong && !currentTrack) {
         playTrack(topSong);
       }
     }
 
-    setIsImportingFiles(false);
-    setImportProgress(null);
+    if (!silent) {
+      setIsImportingFiles(false);
+      setImportProgress(null);
+    }
   };
+  handleImportFilesRef.current = handleImportFiles;
 
   // Reset entire library (all tracks, custom playlists, IndexedDB, and localStorage)
   const handleResetLibrary = useCallback(async () => {
@@ -5387,6 +5512,18 @@ function hashString(str: string): string {
                 loadingTrackNumber={loadingCdTrackNumber}
                 lookupTrigger={cdLookupTrigger}
                 infoTrigger={cdInfoTrigger}
+                activeRipSession={cdRipSession}
+                onRipSessionStart={(discId) => {
+                  setCdRipSession({
+                    isRipping: true,
+                    discId,
+                    progress: null,
+                    completedTracks: [],
+                  });
+                }}
+                onRipSessionEnd={() => {
+                  setCdRipSession((prev) => ({ ...prev, isRipping: false }));
+                }}
                 onPlayCdTrack={handlePlayCdTrack}
                 onTogglePlayPause={togglePlay}
                 onEjectCd={handleEjectAudioCd}
@@ -5395,8 +5532,14 @@ function hashString(str: string): string {
                   setIsOptionsOpen(true);
                 }}
                 onRipComplete={(rippedFiles) => {
-                  if (rippedFiles.length > 0) {
-                    void handleImportFiles(rippedFiles);
+                  const remaining = rippedFiles.filter((p) => {
+                    const norm = p.trim().toLowerCase();
+                    if (importedRippedPathsRef.current.has(norm)) return false;
+                    importedRippedPathsRef.current.add(norm);
+                    return true;
+                  });
+                  if (remaining.length > 0) {
+                    void handleImportFiles(remaining, undefined, true, true);
                   }
                 }}
                 onUpdateCdCover={(discId, nextCoverUrl) => {

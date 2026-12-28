@@ -1069,6 +1069,50 @@ pub async fn prepare_cd_track_for_playback(
     .map_err(|e| format!("CD playback prep failed: {e}"))?
 }
 
+/// Scales down (max 600x600) and compresses an image to JPEG (quality 85), then stores it
+/// in ClassiTunes' content-addressed disk `artwork_cache` — matching Library album covers.
+fn compress_and_cache_cd_cover(raw_bytes: &[u8]) -> Option<String> {
+    if raw_bytes.is_empty() {
+        return None;
+    }
+    let compressed = (|| -> Option<Vec<u8>> {
+        let img = image::load_from_memory(raw_bytes).ok()?;
+        let resized = if img.width() > 600 || img.height() > 600 {
+            img.resize(600, 600, image::imageops::FilterType::Lanczos3)
+        } else {
+            img
+        };
+        let rgb = resized.to_rgb8();
+        let mut out = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85);
+        encoder.encode_image(&rgb).ok()?;
+        if out.is_empty() { None } else { Some(out) }
+    })();
+
+    match compressed {
+        Some(jpeg) => crate::db::cache_artwork_bytes(&jpeg, "image/jpeg"),
+        None => crate::db::cache_artwork_bytes(raw_bytes, "image/jpeg"),
+    }
+}
+
+/// Persists a pasted or locally picked CD cover image (data URL or file path) into
+/// ClassiTunes' disk artwork cache with the same scaling/compression as Library covers.
+#[tauri::command]
+pub async fn cache_cd_cover_image(image_source: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = image_source.trim();
+        if trimmed.is_empty() {
+            return Err("Empty image source".to_string());
+        }
+        let (_mime, bytes) = crate::load_artwork_bytes(trimmed)
+            .ok_or_else(|| "Could not decode CD cover image".to_string())?;
+        compress_and_cache_cd_cover(&bytes)
+            .ok_or_else(|| "Failed to store CD cover in artwork cache".to_string())
+    })
+    .await
+    .map_err(|e| format!("Cover cache task failed: {e}"))?
+}
+
 /// Opt-in MusicBrainz DiscID + Fuzzy TOC + Cover Art Archive metadata lookup.
 #[tauri::command]
 pub async fn lookup_cd_metadata(
@@ -1219,7 +1263,7 @@ pub async fn lookup_cd_metadata(
             }
         }
 
-        // Best-effort Cover Art Archive fetch for the first release (cached locally via db::cache_artwork_bytes)
+        // Best-effort Cover Art Archive fetch for the first release (scaled & cached via db::cache_artwork_bytes)
         let mut cover_url = None;
         if releases.is_empty() && !mbid.is_empty() {
             let art_url = format!("https://coverartarchive.org/release/{mbid}/front-500");
@@ -1227,7 +1271,7 @@ pub async fn lookup_cd_metadata(
                 if art_resp.status().is_success() {
                     if let Ok(bytes) = art_resp.bytes().await {
                         if !bytes.is_empty() {
-                            cover_url = crate::db::cache_artwork_bytes(&bytes, "image/jpeg");
+                            cover_url = compress_and_cache_cd_cover(&bytes);
                         }
                     }
                 }
@@ -1456,14 +1500,14 @@ pub async fn fetch_itunes_album_tracks(collection_id: u64) -> Result<CdLookupRel
         }
     }
 
-    // Download and cache 600x600 artwork locally so ripping can embed it cleanly
+    // Download, scale/compress, and cache 600x600 artwork locally so ripping & restarts preserve it cleanly
     let mut cover_url = None;
     if let Some(remote) = art_remote {
         if let Ok(art_resp) = client.get(&remote).send().await {
             if art_resp.status().is_success() {
                 if let Ok(bytes) = art_resp.bytes().await {
                     if !bytes.is_empty() {
-                        cover_url = crate::db::cache_artwork_bytes(&bytes, "image/jpeg");
+                        cover_url = compress_and_cache_cd_cover(&bytes);
                     }
                 }
             }

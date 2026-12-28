@@ -30,6 +30,7 @@ import {
   lookupCdMetadata,
   searchItunesAlbums,
   fetchItunesAlbumTracks,
+  cacheCdCoverImage,
   ripAudioCd,
   resolveNativeCoverUrlSync,
   isTauri,
@@ -44,6 +45,14 @@ interface AudioCdViewProps {
   loadingTrackNumber: number | null;
   lookupTrigger?: number;
   infoTrigger?: number;
+  activeRipSession?: {
+    isRipping: boolean;
+    discId: string | null;
+    progress: CdRipProgressEvent | null;
+    completedTracks: number[];
+  };
+  onRipSessionStart?: (discId: string) => void;
+  onRipSessionEnd?: () => void;
   onPlayCdTrack: (
     drive: AudioCdDrive,
     trackNumber: number,
@@ -140,6 +149,55 @@ const DEFAULT_CD_WIDTHS: Record<CdColumnId, number> = CD_COLUMNS.reduce(
 const LS_CD_ORDER = 'classitunes_cd_column_order';
 const LS_CD_VISIBLE = 'classitunes_cd_visible_columns';
 const LS_CD_WIDTHS = 'classitunes_cd_column_widths';
+const LS_CD_META_PREFIX = 'classitunes_cd_meta_v1_';
+
+interface SavedCdMetadata {
+  albumTitle: string;
+  albumArtist: string;
+  year: string;
+  genre: string;
+  coverUrl: string;
+  tracks: Record<number, { title: string; artist: string }>;
+}
+
+// In-memory cache preserves full CD metadata (including large pasted base64 covers) across view switches,
+// while localStorage persists across app restarts and CD re-insertions (like classic iTunes' CD Info.cidb).
+const MEMORY_CD_META_CACHE = new Map<string, SavedCdMetadata>();
+
+function loadSavedCdMeta(discId: string): SavedCdMetadata | null {
+  if (!discId) return null;
+  const mem = MEMORY_CD_META_CACHE.get(discId);
+  if (mem) return mem;
+  try {
+    const raw = localStorage.getItem(`${LS_CD_META_PREFIX}${discId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      const meta = parsed as SavedCdMetadata;
+      MEMORY_CD_META_CACHE.set(discId, meta);
+      return meta;
+    }
+  } catch {}
+  return null;
+}
+
+function saveCdMeta(discId: string, meta: SavedCdMetadata): void {
+  if (!discId) return;
+  MEMORY_CD_META_CACHE.set(discId, meta);
+  try {
+    localStorage.setItem(`${LS_CD_META_PREFIX}${discId}`, JSON.stringify(meta));
+  } catch {
+    // If a large pasted base64 cover exceeds localStorage's ~5MB quota, still persist all text metadata
+    // (and keep the full cover in MEMORY_CD_META_CACHE for this session).
+    try {
+      const lightMeta: SavedCdMetadata = {
+        ...meta,
+        coverUrl: meta.coverUrl.startsWith('data:') ? '' : meta.coverUrl,
+      };
+      localStorage.setItem(`${LS_CD_META_PREFIX}${discId}`, JSON.stringify(lightMeta));
+    } catch {}
+  }
+}
 
 function loadSavedOrder(): CdColumnId[] {
   try {
@@ -198,56 +256,6 @@ function formatDuration(secs: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-/** Plays a classic iTunes-inspired 3-note ascending chime when CD ripping finishes. */
-function playCdRipCompleteChime(): void {
-  try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime + 0.02;
-
-    // Warm ascending C-major marimba/bell triad (C5 -> E5 -> G5 -> C6)
-    const notes = [
-      { freq: 523.25, start: 0.0, dur: 0.32, gain: 0.14 },
-      { freq: 659.25, start: 0.11, dur: 0.34, gain: 0.14 },
-      { freq: 783.99, start: 0.22, dur: 0.38, gain: 0.15 },
-      { freq: 1046.5, start: 0.33, dur: 0.65, gain: 0.13 },
-    ];
-
-    for (const n of notes) {
-      const osc = ctx.createOscillator();
-      const overtone = ctx.createOscillator();
-      const env = ctx.createGain();
-      const overtoneGain = ctx.createGain();
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(n.freq, now + n.start);
-
-      overtone.type = 'triangle';
-      overtone.frequency.setValueAtTime(n.freq * 2, now + n.start);
-      overtoneGain.gain.setValueAtTime(0.18, now + n.start);
-
-      env.gain.setValueAtTime(0.0001, now + n.start);
-      env.gain.exponentialRampToValueAtTime(n.gain, now + n.start + 0.015);
-      env.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
-
-      osc.connect(env);
-      overtone.connect(overtoneGain);
-      overtoneGain.connect(env);
-      env.connect(ctx.destination);
-
-      osc.start(now + n.start);
-      overtone.start(now + n.start);
-      osc.stop(now + n.start + n.dur + 0.02);
-      overtone.stop(now + n.start + n.dur + 0.02);
-    }
-
-    setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 1250);
-  } catch {}
-}
-
 export const AudioCdView: React.FC<AudioCdViewProps> = ({
   cdDrive,
   theme,
@@ -257,6 +265,9 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
   loadingTrackNumber,
   lookupTrigger = 0,
   infoTrigger = 0,
+  activeRipSession,
+  onRipSessionStart,
+  onRipSessionEnd,
   onPlayCdTrack,
   onTogglePlayPause,
   onEjectCd,
@@ -304,12 +315,32 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
   const boxRowRectsRef = useRef<Array<{ trackNumber: number; rect: DOMRect }>>([]);
   const boxBlankClickRef = useRef(false);
 
-  const [albumTitle, setAlbumTitle] = useState<string>(cdDrive.label || 'Audio CD');
-  const [albumArtist, setAlbumArtist] = useState<string>('Unknown Artist');
-  const [year, setYear] = useState<string>('');
-  const [genre, setGenre] = useState<string>('');
-  const [coverUrl, setCoverUrl] = useState<string>('');
-  const [rows, setRows] = useState<EditableTrackRow[]>([]);
+  const initialSavedMeta = useMemo(() => loadSavedCdMeta(cdDrive.discId), [cdDrive.discId]);
+
+  const [albumTitle, setAlbumTitle] = useState<string>(
+    () => initialSavedMeta?.albumTitle || cdDrive.label || 'Audio CD'
+  );
+  const [albumArtist, setAlbumArtist] = useState<string>(
+    () => initialSavedMeta?.albumArtist || 'Unknown Artist'
+  );
+  const [year, setYear] = useState<string>(() => initialSavedMeta?.year || '');
+  const [genre, setGenre] = useState<string>(() => initialSavedMeta?.genre || '');
+  const [coverUrl, setCoverUrl] = useState<string>(() => initialSavedMeta?.coverUrl || '');
+  const [rows, setRows] = useState<EditableTrackRow[]>(() =>
+    cdDrive.tracks.map((t) => {
+      const savedTrk = initialSavedMeta?.tracks?.[t.trackNumber];
+      return {
+        trackNumber: t.trackNumber,
+        startSector: t.startSector,
+        endSector: t.endSector,
+        durationSecs: t.durationSecs,
+        title: savedTrk?.title || t.title || `Track ${t.trackNumber.toString().padStart(2, '0')}`,
+        artist: savedTrk?.artist || t.artist || '',
+        aiffPath: t.aiffPath ?? null,
+        checked: true,
+      };
+    })
+  );
 
   // Customizable columns state (persisted in localStorage)
   const [columnOrder, setColumnOrder] = useState<CdColumnId[]>(() => loadSavedOrder());
@@ -327,41 +358,74 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
   const [lookupReleases, setLookupReleases] = useState<CdLookupRelease[]>([]);
   const [selectedReleaseIdx, setSelectedReleaseIdx] = useState<number>(0);
 
-  // Ripping state
-  const [isRipping, setIsRipping] = useState(false);
-  const [ripProgress, setRipProgress] = useState<CdRipProgressEvent | null>(null);
-  const [completedTracks, setCompletedTracks] = useState<Set<number>>(new Set());
+  // Ripping state (hydrated from App-level activeRipSession so switching views never loses progress!)
+  const isThisDiscRipping = Boolean(
+    activeRipSession?.isRipping &&
+    (!activeRipSession.discId || activeRipSession.discId === cdDrive.discId)
+  );
+  const [localIsRipping, setLocalIsRipping] = useState(false);
+  const isRipping = localIsRipping || isThisDiscRipping;
+  const ripProgress = activeRipSession?.progress ?? null;
+  const completedTracks = useMemo(
+    () => new Set<number>(activeRipSession?.completedTracks ?? []),
+    [activeRipSession?.completedTracks]
+  );
   const [ripMessage, setRipMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+  // Track which discId is currently hydrated in state so switching discs reloads cleanly without overwriting
+  const hydratedDiscIdRef = useRef<string>(cdDrive.discId);
 
   // CD-only right-click context menu
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
 
-  // Reset editable state whenever a different disc is inserted/selected
+  // Reload persisted CD metadata only when the physical discId actually changes
   useEffect(() => {
-    setAlbumTitle(cdDrive.label || 'Audio CD');
-    setAlbumArtist('Unknown Artist');
-    setYear('');
-    setGenre('');
-    setCoverUrl('');
+    if (hydratedDiscIdRef.current === cdDrive.discId) return;
+    hydratedDiscIdRef.current = cdDrive.discId;
+    const saved = loadSavedCdMeta(cdDrive.discId);
+    setAlbumTitle(saved?.albumTitle || cdDrive.label || 'Audio CD');
+    setAlbumArtist(saved?.albumArtist || 'Unknown Artist');
+    setYear(saved?.year || '');
+    setGenre(saved?.genre || '');
+    setCoverUrl(saved?.coverUrl || '');
     setLookupReleases([]);
     setSelectedReleaseIdx(0);
     setLookupError(null);
-    setCompletedTracks(new Set());
     setRipMessage(null);
     setSelectedTrackNums([]);
     setRows(
-      cdDrive.tracks.map((t) => ({
-        trackNumber: t.trackNumber,
-        startSector: t.startSector,
-        endSector: t.endSector,
-        durationSecs: t.durationSecs,
-        title: t.title || `Track ${t.trackNumber.toString().padStart(2, '0')}`,
-        artist: t.artist || '',
-        aiffPath: t.aiffPath ?? null,
-        checked: true,
-      }))
+      cdDrive.tracks.map((t) => {
+        const savedTrk = saved?.tracks?.[t.trackNumber];
+        return {
+          trackNumber: t.trackNumber,
+          startSector: t.startSector,
+          endSector: t.endSector,
+          durationSecs: t.durationSecs,
+          title: savedTrk?.title || t.title || `Track ${t.trackNumber.toString().padStart(2, '0')}`,
+          artist: savedTrk?.artist || t.artist || '',
+          aiffPath: t.aiffPath ?? null,
+          checked: true,
+        };
+      })
     );
-  }, [cdDrive.discId, cdDrive.drivePath]);
+  }, [cdDrive.discId, cdDrive.drivePath, cdDrive.label, cdDrive.tracks]);
+
+  // Auto-save CD metadata per discId whenever the user edits cells, pastes cover art, or fetches album info
+  useEffect(() => {
+    if (hydratedDiscIdRef.current !== cdDrive.discId || rows.length === 0) return;
+    const trackMap: Record<number, { title: string; artist: string }> = {};
+    for (const r of rows) {
+      trackMap[r.trackNumber] = { title: r.title, artist: r.artist };
+    }
+    saveCdMeta(cdDrive.discId, {
+      albumTitle,
+      albumArtist,
+      year,
+      genre,
+      coverUrl,
+      tracks: trackMap,
+    });
+  }, [cdDrive.discId, albumTitle, albumArtist, year, genre, coverUrl, rows]);
 
   // Global mouse listeners for Audio CD translucent rubber-band selection box
   useEffect(() => {
@@ -498,35 +562,6 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
       document.removeEventListener('keydown', onKey);
     };
   }, [contextMenu, colMenuPos]);
-
-  // Listen for live cd-rip-progress events from Rust
-  useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    let active = true;
-    (async () => {
-      try {
-        const { listen } = await import('@tauri-apps/api/event');
-        const fn = await listen<CdRipProgressEvent>('cd-rip-progress', (event) => {
-          if (!active) return;
-          const payload = event.payload;
-          setRipProgress(payload);
-          if ((payload.phase === 'complete' || payload.isComplete) && payload.trackNumber > 0) {
-            setCompletedTracks((prev) => {
-              const next = new Set(prev);
-              next.add(payload.trackNumber);
-              return next;
-            });
-          }
-        });
-        if (active) unlisten = fn;
-        else fn();
-      } catch {}
-    })();
-    return () => {
-      active = false;
-      if (unlisten) unlisten();
-    };
-  }, []);
 
   // Column customization helpers
   const persistColumns = useCallback(
@@ -759,14 +794,15 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result === 'string') {
+        const cachedPath = (await cacheCdCoverImage(reader.result)) || reader.result;
         if (isCdInfoModalOpen) {
-          setCdInfoDraft((prev) => ({ ...prev, coverUrl: reader.result as string }));
+          setCdInfoDraft((prev) => ({ ...prev, coverUrl: cachedPath }));
         } else {
-          setCoverUrl(reader.result);
-          onUpdateCdCover?.(cdDrive.discId, reader.result);
-          setRipMessage({ type: 'info', text: 'Album cover updated.' });
+          setCoverUrl(cachedPath);
+          onUpdateCdCover?.(cdDrive.discId, cachedPath);
+          setRipMessage({ type: 'info', text: 'Album cover saved.' });
         }
       }
     };
@@ -814,12 +850,13 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
       }
 
       if (pastedDataUrl) {
+        const cachedPath = (await cacheCdCoverImage(pastedDataUrl)) || pastedDataUrl;
         if (isCdInfoModalOpen) {
-          setCdInfoDraft((prev) => ({ ...prev, coverUrl: pastedDataUrl! }));
+          setCdInfoDraft((prev) => ({ ...prev, coverUrl: cachedPath }));
         } else {
-          setCoverUrl(pastedDataUrl);
-          onUpdateCdCover?.(cdDrive.discId, pastedDataUrl);
-          setRipMessage({ type: 'success', text: 'Album cover pasted from clipboard.' });
+          setCoverUrl(cachedPath);
+          onUpdateCdCover?.(cdDrive.discId, cachedPath);
+          setRipMessage({ type: 'success', text: 'Album cover pasted and saved.' });
         }
       } else {
         setRipMessage({ type: 'error', text: 'No image found in clipboard.' });
@@ -862,9 +899,8 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
       return;
     }
 
-    setIsRipping(true);
-    setRipProgress(null);
-    setCompletedTracks(new Set());
+    setLocalIsRipping(true);
+    onRipSessionStart?.(cdDrive.discId);
     setRipMessage(null);
 
     const parsedYear = year.trim() ? parseInt(year.trim(), 10) : null;
@@ -906,9 +942,6 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
           text: `Ripped ${result.rippedFiles.length} tracks with ${result.errors.length} error(s): ${result.errors[0]}`,
         });
       } else {
-        if (result.rippedFiles.length > 0) {
-          playCdRipCompleteChime();
-        }
         setRipMessage({
           type: 'success',
           text: `Ripped ${result.rippedFiles.length} ${result.rippedFiles.length === 1 ? 'track' : 'tracks'} as ${ripFormat} and added to Library.`,
@@ -920,7 +953,8 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
         text: typeof e === 'string' ? e : e?.message || 'Failed to rip Audio CD.',
       });
     } finally {
-      setIsRipping(false);
+      setLocalIsRipping(false);
+      onRipSessionEnd?.();
     }
   };
 

@@ -51,46 +51,6 @@ function formatDuration(secs: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-function playBurnCompleteChime(): void {
-  try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime + 0.02;
-    const notes = [
-      { freq: 523.25, start: 0.0, dur: 0.32, gain: 0.14 },
-      { freq: 659.25, start: 0.11, dur: 0.34, gain: 0.14 },
-      { freq: 783.99, start: 0.22, dur: 0.38, gain: 0.15 },
-      { freq: 1046.5, start: 0.33, dur: 0.65, gain: 0.13 },
-    ];
-    for (const n of notes) {
-      const osc = ctx.createOscillator();
-      const overtone = ctx.createOscillator();
-      const env = ctx.createGain();
-      const overtoneGain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(n.freq, now + n.start);
-      overtone.type = 'triangle';
-      overtone.frequency.setValueAtTime(n.freq * 2, now + n.start);
-      overtoneGain.gain.setValueAtTime(0.18, now + n.start);
-      env.gain.setValueAtTime(0.0001, now + n.start);
-      env.gain.exponentialRampToValueAtTime(n.gain, now + n.start + 0.015);
-      env.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
-      osc.connect(env);
-      overtone.connect(overtoneGain);
-      overtoneGain.connect(env);
-      env.connect(ctx.destination);
-      osc.start(now + n.start);
-      overtone.start(now + n.start);
-      osc.stop(now + n.start + n.dur + 0.02);
-      overtone.stop(now + n.start + n.dur + 0.02);
-    }
-    setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 1250);
-  } catch {}
-}
-
 export const BurnCdView: React.FC<BurnCdViewProps> = ({
   playlistName,
   initialTracks,
@@ -277,7 +237,6 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
       });
 
       if (res.success) {
-        playBurnCompleteChime();
         setStatusBanner({
           type: 'success',
           text: `${discFormat === 'AUDIO_CD' ? 'Audio CD' : 'MP3 CD'} burned successfully (${res.burnedTracks} tracks)!`,

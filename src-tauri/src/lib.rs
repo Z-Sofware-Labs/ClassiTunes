@@ -3488,6 +3488,7 @@ pub fn run() {
             cd_ripper::lookup_cd_metadata,
             cd_ripper::search_itunes_albums,
             cd_ripper::fetch_itunes_album_tracks,
+            cd_ripper::cache_cd_cover_image,
             cd_ripper::rip_audio_cd,
             cd_burner::list_cd_burners,
             cd_burner::cancel_cd_burn,
