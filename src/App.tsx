@@ -3131,6 +3131,27 @@ function hashString(str: string): string {
     return counts;
   }, [tracks, playlists]);
 
+  const statusBarTracks = useMemo<Track[]>(() => {
+    if (burnModalData) return burnModalData.tracks;
+    if (selectedAudioCd) {
+      return selectedAudioCd.tracks.map((t) => ({
+        id: `cd-${selectedAudioCd.discId}-${t.trackNumber}`,
+        title: t.title,
+        artist: t.artist,
+        album: selectedAudioCd.label,
+        genre: 'Audio CD',
+        duration: t.durationSecs || 0,
+        rating: 0,
+        playCount: 0,
+        audioUrl: '',
+        sizeBytes: Math.round((t.durationSecs || 0) * 176400),
+        dateAdded: '',
+      }));
+    }
+    if (selectedDevice) return selectedDeviceTracks;
+    return filteredTracks;
+  }, [burnModalData, selectedAudioCd, selectedDevice, selectedDeviceTracks, filteredTracks]);
+
   // Track Rating Update — route through playbackMeta for O(1) instant UI update without re-indexing tracks
   const handleUpdateRating = useCallback((trackId: string, rating: number) => {
     setPlaybackMeta(prev => {
@@ -5786,7 +5807,7 @@ function hashString(str: string): string {
 
       {/* Bottom Status Bar */}
       <StatusBar
-        tracks={selectedDevice ? selectedDeviceTracks : filteredTracks}
+        tracks={statusBarTracks}
         currentTrack={currentTrack}
         onOpenEQ={() => setIsEQOpen(true)}
         onOpenVisualizer={() => setIsVisualizerOpen(true)}
