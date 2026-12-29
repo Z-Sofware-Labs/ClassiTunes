@@ -144,36 +144,9 @@ export default function App() {
   // Stable reference to the full library track list
   const mergedTracks = tracks;
 
-  // Per-Track WeakMap cache so single-track edits (e.g. rating or title change) only
-  // re-normalize the changed Track object(s) instead of re-normalizing the entire library.
+  // Lazy per-Track WeakMap search cache: entries are normalized on-demand only when the user
+  // types in Search, avoiding eager startup CPU and heap allocation for large libraries.
   const searchIndexCacheRef = useRef<WeakMap<Track, string>>(new WeakMap());
-
-  // In-memory normalized search key cache: maps track.id -> normalized search string (lowercased, diacritics/macrons stripped)
-  // Precomputed so large library typing does not allocate or lowercase 4 strings * 10,000 tracks per keystroke.
-  const searchIndexMap = useMemo(() => {
-    const cache = searchIndexCacheRef.current;
-    const map = new Map<string, string>();
-    for (let i = 0; i < tracks.length; i++) {
-      const t = tracks[i];
-      let key = cache.get(t);
-      if (key === undefined) {
-        key = normalizeSearchText([
-          t.title, t.artist, t.album, t.genre, t.composer, t.albumArtist, t.publisher, t.comments,
-          t.year != null ? String(t.year) : '',
-          t.trackNumber != null ? String(t.trackNumber) : '',
-          t.discNumber != null ? String(t.discNumber) : '',
-          t.format,
-          t.bpm != null ? String(t.bpm) : '',
-          t.mediaKind,
-          t.bitrate != null ? String(t.bitrate) : '',
-          t.sampleRate != null ? String(t.sampleRate) : '',
-        ].filter(Boolean).join(' '));
-        cache.set(t, key);
-      }
-      map.set(t.id, key);
-    }
-    return map;
-  }, [tracks]);
 
   const getDisplayTrack = useCallback((track: Track): Track => {
     const meta = playbackMeta.get(track.id);
@@ -2508,17 +2481,22 @@ export default function App() {
       }
     }
 
-    // Search Query (accelerated with precomputed in-memory searchIndexMap + deferred input)
+    // Search Query (lazily cached in WeakMap per Track + deferred input)
     // Uses multi-word token matching while preserving normalizeSearchText (accents/tildes/diacritics).
     if (deferredSearchQuery.trim()) {
       const q = normalizeSearchText(deferredSearchQuery);
       const terms = q.split(/\s+/).filter(Boolean);
       if (terms.length > 0) {
+        const cache = searchIndexCacheRef.current;
         list = list.filter(t => {
-          const key = searchIndexMap.get(t.id) ?? normalizeSearchText([
-            t.title, t.artist, t.album, t.genre, t.composer, t.albumArtist, t.publisher, t.comments,
-            t.year, t.trackNumber, t.discNumber, t.format, t.bpm, t.mediaKind, t.bitrate, t.sampleRate
-          ].filter(Boolean).join(' '));
+          let key = cache.get(t);
+          if (key === undefined) {
+            key = normalizeSearchText([
+              t.title, t.artist, t.album, t.genre, t.composer, t.albumArtist, t.publisher, t.comments,
+              t.year, t.trackNumber, t.discNumber, t.format, t.bpm, t.mediaKind, t.bitrate, t.sampleRate
+            ].filter(Boolean).join(' '));
+            cache.set(t, key);
+          }
           for (let i = 0; i < terms.length; i++) {
             if (!key.includes(terms[i])) return false;
           }
@@ -2552,7 +2530,7 @@ export default function App() {
     }
 
     return list;
-  }, [tracks, playlists, selectedPlaylistId, deferredSearchQuery, partyShuffleSeed, searchIndexMap, duplicateViewMode]);
+  }, [tracks, playlists, selectedPlaylistId, deferredSearchQuery, partyShuffleSeed, duplicateViewMode]);
 
 // Fast 64-bit deterministic string hash used for unique, collision-resistant album keys
 function hashString(str: string): string {

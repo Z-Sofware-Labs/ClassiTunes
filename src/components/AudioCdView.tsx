@@ -1632,8 +1632,8 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
           style={{ left: `${colMenuPos.x}px`, top: `${colMenuPos.y}px` }}
           className={`fixed z-[85] w-52 py-1.5 rounded-lg shadow-2xl border text-xs ${
             isLight
-              ? 'bg-white/95 border-gray-300 text-gray-800 backdrop-blur-md'
-              : 'bg-[#222226]/95 border-[#3a3a40] text-gray-200 backdrop-blur-md'
+              ? 'bg-white/98 border-gray-300 text-gray-800'
+              : 'bg-[#222226]/98 border-[#3a3a40] text-gray-200'
           }`}
         >
           <div
@@ -1692,8 +1692,8 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
           className={`fixed z-[80] w-52 py-1.5 rounded-lg shadow-2xl border text-xs ${
             isLight
-              ? 'bg-white/95 border-gray-300 text-gray-800 backdrop-blur-md'
-              : 'bg-[#222226]/95 border-[#3a3a40] text-gray-200 backdrop-blur-md'
+              ? 'bg-white/98 border-gray-300 text-gray-800'
+              : 'bg-[#222226]/98 border-[#3a3a40] text-gray-200'
           }`}
         >
           <div

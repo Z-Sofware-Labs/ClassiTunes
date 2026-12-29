@@ -812,6 +812,14 @@ impl EngineSharedState {
         };
         let master_gain = self.volume * gain_mult;
 
+        // Check once per audio buffer whether the Visualizer modal has recently polled.
+        // Skipping per-sample VecDeque push/pop when the Visualizer is closed saves ~44,100+
+        // ring-buffer operations per second on older CPUs.
+        let vis_active = is_visualizer_recently_active();
+        if !vis_active && !self.visualizer_ring.is_empty() {
+            self.visualizer_ring.clear();
+        }
+
         for frame in out.chunks_mut(channels) {
             let mut l_mix = 0.0_f32;
             let mut r_mix = 0.0_f32;
@@ -884,10 +892,12 @@ impl EngineSharedState {
             self.last_rendered_sample = (final_l, final_r);
 
             let mono = 0.5 * (final_l + final_r);
-            if self.visualizer_ring.len() >= 256 {
-                self.visualizer_ring.pop_front();
+            if vis_active {
+                if self.visualizer_ring.len() >= 256 {
+                    self.visualizer_ring.pop_front();
+                }
+                self.visualizer_ring.push_back(mono);
             }
-            self.visualizer_ring.push_back(mono);
 
             if channels == 1 {
                 frame[0] = mono;
@@ -1393,9 +1403,32 @@ pub fn native_audio_get_state() -> NativeAudioState {
 
 static CACHED_FFT_256: OnceLock<Arc<dyn rustfft::Fft<f32>>> = OnceLock::new();
 static PREV_FFT_BINS: OnceLock<Mutex<[f32; 128]>> = OnceLock::new();
+static VIS_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+static VIS_LAST_POLL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[inline]
+fn mark_visualizer_polled() {
+    let epoch = VIS_EPOCH.get_or_init(std::time::Instant::now);
+    let ms = epoch.elapsed().as_millis() as u64 + 1;
+    VIS_LAST_POLL_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline]
+fn is_visualizer_recently_active() -> bool {
+    let last = VIS_LAST_POLL_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if last == 0 {
+        return false;
+    }
+    let Some(epoch) = VIS_EPOCH.get() else {
+        return false;
+    };
+    let now = epoch.elapsed().as_millis() as u64 + 1;
+    now.saturating_sub(last) < 2000
+}
 
 #[tauri::command]
 pub fn native_audio_get_visualizer() -> NativeVisualizerFrame {
+    mark_visualizer_polled();
     let mut frequency_bins = vec![0u8; 128];
     let mut waveform_bins = vec![128u8; 256];
 

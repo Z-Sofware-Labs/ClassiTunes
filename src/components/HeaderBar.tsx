@@ -888,7 +888,7 @@ const HeaderBarComponent: React.FC<HeaderBarProps> = ({
               <div
                 className={`w-full text-[11px] font-normal tracking-normal flex items-center justify-center gap-1.5 my-auto ${isLight ? 'text-gray-600' : 'text-gray-400'}`}
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0" />
+                <span className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0" />
                 <span className="truncate">ClassiTunes — Start by playing a track from your library.</span>
               </div>
             )}

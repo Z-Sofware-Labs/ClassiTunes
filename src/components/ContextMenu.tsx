@@ -212,8 +212,8 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               : 'left-full ml-1 before:absolute before:-left-3 before:top-0 before:bottom-0 before:w-3'
           } -top-1 ${
             isLight
-              ? 'bg-white/95 backdrop-blur-md border-gray-300 text-gray-800 shadow-[0_10px_25px_rgba(0,0,0,0.18)]'
-              : 'bg-[#1e1e1e]/95 backdrop-blur-md border-[#3a3a3a] text-gray-200 shadow-[0_10px_30px_rgba(0,0,0,0.7)]'
+              ? 'bg-white/98 border-gray-300 text-gray-800 shadow-[0_10px_25px_rgba(0,0,0,0.18)]'
+              : 'bg-[#1e1e1e]/98 border-[#3a3a3a] text-gray-200 shadow-[0_10px_30px_rgba(0,0,0,0.7)]'
           }`}
           onClick={(e) => e.stopPropagation()}
         >
@@ -279,8 +279,8 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         style={{ left: `${currentCoords.left}px`, top: `${currentCoords.top}px` }}
         className={`fixed z-50 w-52 rounded-lg shadow-2xl border py-1.5 text-xs select-none ${
           isLight
-            ? 'bg-white/95 backdrop-blur-md border-gray-300 text-gray-800 shadow-[0_10px_25px_rgba(0,0,0,0.15)]'
-            : 'bg-[#1e1e1e]/95 backdrop-blur-md border-[#3a3a3a] text-gray-200 shadow-[0_10px_30px_rgba(0,0,0,0.6)]'
+            ? 'bg-white/98 border-gray-300 text-gray-800 shadow-[0_10px_25px_rgba(0,0,0,0.15)]'
+            : 'bg-[#1e1e1e]/98 border-[#3a3a3a] text-gray-200 shadow-[0_10px_30px_rgba(0,0,0,0.6)]'
         }`}
         onClick={(e) => e.stopPropagation()}
       >
@@ -359,8 +359,8 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
       style={{ left: `${currentCoords.left}px`, top: `${currentCoords.top}px` }}
       className={`fixed z-50 min-w-56 max-w-sm w-max rounded-lg shadow-2xl border py-1.5 text-xs select-none whitespace-nowrap ${
         isLight
-          ? 'bg-white/95 backdrop-blur-md border-gray-300 text-gray-800 shadow-[0_10px_25px_rgba(0,0,0,0.15)]'
-          : 'bg-[#1e1e1e]/95 backdrop-blur-md border-[#3a3a3a] text-gray-200 shadow-[0_10px_30px_rgba(0,0,0,0.6)]'
+          ? 'bg-white/98 border-gray-300 text-gray-800 shadow-[0_10px_25px_rgba(0,0,0,0.15)]'
+          : 'bg-[#1e1e1e]/98 border-[#3a3a3a] text-gray-200 shadow-[0_10px_30px_rgba(0,0,0,0.6)]'
       }`}
       onClick={(e) => e.stopPropagation()}
     >

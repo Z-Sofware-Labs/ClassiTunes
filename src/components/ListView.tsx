@@ -392,7 +392,7 @@ const TrackRow = React.memo<TrackRowProps>(({
                     {isPlaying ? (
                       // animate-pulse suppressed on Linux: CSS keyframe animations on visible
                       // rows keep the row dirty in the compositor, causing repaints during scroll.
-                      <Volume2 className={`w-3.5 h-3.5 ${isSelected ? 'text-white' : isLight ? 'text-blue-600' : 'text-indigo-400'}${isLinux ? '' : ' animate-pulse'}`} />
+                      <Volume2 className={`w-3.5 h-3.5 ${isSelected ? 'text-white' : isLight ? 'text-blue-600' : 'text-indigo-400'}`} />
                     ) : (
                       <Play className={`w-3 h-3 fill-current ${isSelected ? 'text-white' : isLight ? 'text-blue-600' : 'text-indigo-400'}`} />
                     )}
@@ -1890,7 +1890,7 @@ const ListViewComponent: React.FC<ListViewProps> = ({
       {/* Floating Column Drag Preview Pill */}
       {draggingHeader?.isDragging && (
         <div
-          className="fixed z-50 pointer-events-none px-3 py-1.5 rounded-md shadow-2xl text-xs font-bold flex items-center gap-1.5 border backdrop-blur-md transition-none"
+          className="fixed z-50 pointer-events-none px-3 py-1.5 rounded-md shadow-2xl text-xs font-bold flex items-center gap-1.5 border transition-none"
           style={{
             left: `${draggingHeader.currentX + 12}px`,
             top: `${draggingHeader.currentY + 12}px`,
@@ -1912,7 +1912,7 @@ const ListViewComponent: React.FC<ListViewProps> = ({
             className="fixed inset-0 z-40" 
             onClick={() => setShowColumnPicker(false)} 
           />
-          <div className={`absolute top-9 right-3 z-50 w-52 py-2 rounded-lg border shadow-2xl backdrop-blur-md text-xs animate-in fade-in zoom-in-95 duration-100 ${
+          <div className={`absolute top-9 right-3 z-50 w-52 py-2 rounded-lg border shadow-2xl text-xs animate-in fade-in zoom-in-95 duration-100 ${
             isLight
               ? 'bg-white/95 border-gray-300 text-gray-800 shadow-xl'
               : 'bg-[#252525]/95 border-white/10 text-gray-100 shadow-2xl'

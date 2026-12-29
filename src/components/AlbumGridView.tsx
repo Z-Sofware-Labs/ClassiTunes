@@ -412,7 +412,7 @@ const AlbumCard = React.memo<{
         {/* Playing Indicator */}
         {isAlbumPlaying && isPlaying && (
           <div className="absolute top-2 right-2 px-1.5 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center gap-1 shadow">
-            <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+            <span className="w-1.5 h-1.5 rounded-full bg-white" />
             <span>PLAYING</span>
           </div>
         )}
@@ -613,7 +613,7 @@ const AlbumDrawer: React.FC<{
           {/* Track Number / Play Button */}
           <div className="w-5 text-right shrink-0 flex items-center justify-center">
             {isCurrent && isPlaying ? (
-              <Volume2 className={`w-3.5 h-3.5 animate-pulse ${isSelected ? 'text-white' : isLight ? 'text-blue-600' : 'text-blue-400'}`} />
+              <Volume2 className={`w-3.5 h-3.5 ${isSelected ? 'text-white' : isLight ? 'text-blue-600' : 'text-blue-400'}`} />
             ) : (
               <>
                 <span className={`group-hover:hidden ${isSelected ? 'text-white' : isCurrent ? (isLight ? 'text-blue-700' : 'text-blue-300') : isLight ? 'text-gray-400' : 'text-gray-500'}`}>
@@ -1790,7 +1790,7 @@ const AlbumGridViewComponent: React.FC<AlbumGridViewProps> = ({
         {/* Floating Multi-Selection Action Pill */}
         {selectedAlbumIds.length > 1 && (
           <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 animate-in fade-in slide-in-from-bottom-3 duration-150">
-            <div className={`flex items-center gap-3 px-4 py-2 rounded-full border shadow-2xl backdrop-blur-md ${
+            <div className={`flex items-center gap-3 px-4 py-2 rounded-full border shadow-2xl ${
               isLight
                 ? 'bg-white/95 border-gray-300 text-gray-800 shadow-[0_8px_30px_rgba(0,0,0,0.12)]'
                 : 'bg-[#1e1e1e]/95 border-[#3a3a3a] text-gray-100 shadow-[0_8px_30px_rgba(0,0,0,0.6)]'

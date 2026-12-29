@@ -105,9 +105,17 @@ export class AudioEngine {
   private startNativePolling(): void {
     if (this.nativePollTimer !== null) return;
     let inFlight = false;
+    let hiddenTick = 0;
     this.nativePollTimer = window.setInterval(async () => {
       if (!this.usingNativeBackend || !this.isTauriEnv() || inFlight) return;
       if (performance.now() < this.ignorePollUntilMs) return;
+      // When minimized/hidden, throttle IPC polling from 250ms to 1000ms to cut background CPU wakeups by 4x
+      if (typeof document !== 'undefined' && document.hidden) {
+        hiddenTick = (hiddenTick + 1) % 4;
+        if (hiddenTick !== 0) return;
+      } else {
+        hiddenTick = 0;
+      }
       inFlight = true;
       const pollGen = this.seekGeneration;
       try {
@@ -125,6 +133,8 @@ export class AudioEngine {
         if (state.ended) {
           this.stopNativePolling();
           this.endedCallbacks.forEach(cb => cb());
+        } else if (state.paused) {
+          this.stopNativePolling();
         }
       } catch {
         // Ignore transient IPC error during poll
@@ -927,6 +937,7 @@ export class AudioEngine {
   public pause(): void {
     if (this.usingNativeBackend && this.isTauriEnv()) {
       this.nativeState.paused = true;
+      this.stopNativePolling();
       import('@tauri-apps/api/core').then(({ invoke }) => invoke('native_audio_pause')).catch(() => {});
       return;
     }

@@ -278,32 +278,102 @@ mod platform_burner {
 
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-    fn has_any_optical_drive_fast() -> bool {
+    /// Fast (<0.2 ms) Win32 optical drive + media-presence fingerprint.
+    /// Returns sorted `(drive_letter, media_present)` pairs with zero subprocesses.
+    fn optical_drives_fingerprint() -> Vec<(String, bool)> {
+        use std::os::windows::ffi::OsStrExt;
         use windows::core::PCWSTR;
-        use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDriveStringsW};
+        use windows::Win32::Foundation::{CloseHandle, GENERIC_READ};
+        use windows::Win32::Storage::FileSystem::{
+            CreateFileW, GetDriveTypeW, GetLogicalDriveStringsW, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            OPEN_EXISTING,
+        };
+        use windows::Win32::System::IO::DeviceIoControl;
+
         const DRIVE_CDROM: u32 = 5;
+        const IOCTL_STORAGE_CHECK_VERIFY2: u32 = 0x002D0800;
+
         let mut buf = vec![0u16; 512];
         let len = unsafe { GetLogicalDriveStringsW(Some(&mut buf)) } as usize;
         if len == 0 || len > buf.len() {
-            return false;
+            return Vec::new();
         }
+        let mut drives = Vec::new();
         for slice in buf[..len].split(|&c| c == 0) {
             if slice.is_empty() {
                 continue;
             }
             let mut w = slice.to_vec();
             w.push(0);
-            if unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) } == DRIVE_CDROM {
-                return true;
+            if unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) } != DRIVE_CDROM {
+                continue;
             }
+            let drive_str = String::from_utf16_lossy(slice);
+            let letter = match drive_str.chars().find(|c| c.is_ascii_alphabetic()) {
+                Some(c) => c.to_ascii_uppercase(),
+                None => continue,
+            };
+            let dev_path = format!(r"\\.\{letter}:");
+            let dev_w: Vec<u16> = std::ffi::OsStr::new(&dev_path)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let media_present = unsafe {
+                if let Ok(handle) = CreateFileW(
+                    PCWSTR(dev_w.as_ptr()),
+                    GENERIC_READ.0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    None,
+                    OPEN_EXISTING,
+                    Default::default(),
+                    None,
+                ) {
+                    let mut bytes_ret = 0u32;
+                    let ok = DeviceIoControl(
+                        handle,
+                        IOCTL_STORAGE_CHECK_VERIFY2,
+                        None,
+                        0,
+                        None,
+                        0,
+                        Some(&mut bytes_ret),
+                        None,
+                    )
+                    .is_ok();
+                    let _ = CloseHandle(handle);
+                    ok
+                } else {
+                    false
+                }
+            };
+            drives.push((format!("{letter}:"), media_present));
         }
-        false
+        drives
+    }
+
+    fn burner_cache() -> &'static std::sync::Mutex<Option<(Vec<(String, bool)>, std::time::Instant, Vec<CdBurnerDrive>)>> {
+        static CACHE: std::sync::OnceLock<
+            std::sync::Mutex<Option<(Vec<(String, bool)>, std::time::Instant, Vec<CdBurnerDrive>)>>,
+        > = std::sync::OnceLock::new();
+        CACHE.get_or_init(|| std::sync::Mutex::new(None))
     }
 
     pub fn list_cd_burners() -> Vec<CdBurnerDrive> {
-        // Fast 0.05ms Win32 check: skip spawning PowerShell/IMAPIv2 completely if no optical drive is attached
-        if !has_any_optical_drive_fast() {
+        // Fast <0.2ms Win32 check: skip spawning PowerShell/IMAPIv2 completely if no optical drive is attached
+        // or if the attached optical drives & media-presence state have not changed since the last probe.
+        let fp = optical_drives_fingerprint();
+        if fp.is_empty() {
+            if let Ok(mut guard) = burner_cache().lock() {
+                *guard = None;
+            }
             return Vec::new();
+        }
+        if let Ok(guard) = burner_cache().lock() {
+            if let Some((ref cached_fp, ts, ref cached_drives)) = *guard {
+                if cached_fp == &fp && ts.elapsed() < std::time::Duration::from_secs(60) {
+                    return cached_drives.clone();
+                }
+            }
         }
         let ps_script = r#"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -394,7 +464,11 @@ if ($results.Count -eq 0) {
         if trimmed.is_empty() {
             return Vec::new();
         }
-        serde_json::from_str::<Vec<CdBurnerDrive>>(trimmed).unwrap_or_default()
+        let parsed = serde_json::from_str::<Vec<CdBurnerDrive>>(trimmed).unwrap_or_default();
+        if let Ok(mut guard) = burner_cache().lock() {
+            *guard = Some((fp, std::time::Instant::now(), parsed.clone()));
+        }
+        parsed
     }
 
     pub fn burn_audio_cd(
