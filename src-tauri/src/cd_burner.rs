@@ -1216,7 +1216,7 @@ fn burn_playlist_to_cd_impl(app: &AppHandle, payload: CdBurnPayload) -> Result<C
                 let src_path = Path::new(&resolved);
                 let safe_artist = sanitize_burn_filename(&trk.artist);
                 let safe_title = sanitize_burn_filename(&trk.title);
-                let dest_mp3 = stage_dir.join(format!("{:02} - {} - {}.mp3", idx + 1, safe_artist, safe_title));
+                let dest_mp3 = stage_dir.join(format!("{:02} - {} - {}.mp3", idx + 1, safe_title, safe_artist));
 
                 let is_already_mp3 = src_path
                     .extension()

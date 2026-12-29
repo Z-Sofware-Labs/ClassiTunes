@@ -415,7 +415,15 @@ export default function App() {
   });
   const [hasCdBurner, setHasCdBurner] = useState<boolean>(false);
   const [blankBurners, setBlankBurners] = useState<CdBurnerDrive[]>([]);
-  const [burnModalData, setBurnModalData] = useState<{ playlistName: string; tracks: Track[]; burnerId?: string } | null>(null);
+  // In-memory session burn queue: survives switching views during the same session, resets on app restart
+  const [sessionBurnQueue, setSessionBurnQueue] = useState<{
+    playlistName: string;
+    tracks: Track[];
+    burnerId?: string;
+    burnedFilePaths: string[];
+  }>({ playlistName: 'ClassiTunes CD', tracks: [], burnedFilePaths: [] });
+  const [isBurnViewOpen, setIsBurnViewOpen] = useState<boolean>(false);
+  const burnModalData = isBurnViewOpen ? sessionBurnQueue : null;
   const [deviceCheckedTrackIds, setDeviceCheckedTrackIds] = useState<Set<string>>(() => {
     try {
       const saved = localStorage.getItem('device_checked_tracks');
@@ -595,6 +603,10 @@ export default function App() {
         b => b.mediaPresent && b.mediaWritable && !cdPathSet.has(normPath(b.devicePath))
       );
       setBlankBurners(prev => {
+        if (prev.length > 0 && blanks.length === 0) {
+          // Physical blank disc was ejected — clear session burned status
+          setSessionBurnQueue(q => (q.burnedFilePaths.length > 0 ? { ...q, burnedFilePaths: [] } : q));
+        }
         if (
           prev.length === blanks.length &&
           prev.every((b, i) => b.id === blanks[i].id && b.mediaType === blanks[i].mediaType && b.freeMb === blanks[i].freeMb)
@@ -722,7 +734,13 @@ export default function App() {
       const trackMap = new Map(tracks.map(t => [t.id, t]));
       plTracks = pl.trackIds.map(id => trackMap.get(id)).filter((t): t is Track => Boolean(t));
     }
-    setBurnModalData({ playlistName: pl.name, tracks: plTracks });
+    setSessionBurnQueue(prev => ({
+      playlistName: pl.name,
+      tracks: plTracks,
+      burnerId: prev.burnerId,
+      burnedFilePaths: prev.burnedFilePaths,
+    }));
+    setIsBurnViewOpen(true);
   }, [playlists, tracks]);
 
   const handlePlayCdTrack = async (
@@ -3988,14 +4006,13 @@ function hashString(str: string): string {
         if (dropped.length > 0) {
           setSelectedDevice(null);
           setSelectedAudioCd(null);
-          setBurnModalData(prev => {
-            const existing = prev?.tracks || [];
-            return {
-              playlistName: prev?.playlistName || 'ClassiTunes CD',
-              tracks: [...existing, ...dropped],
-              burnerId,
-            };
-          });
+          setSessionBurnQueue(prev => ({
+            playlistName: prev.playlistName || 'ClassiTunes CD',
+            tracks: [...prev.tracks, ...dropped],
+            burnerId,
+            burnedFilePaths: prev.burnedFilePaths,
+          }));
+          setIsBurnViewOpen(true);
         }
         return;
       }
@@ -5482,7 +5499,7 @@ function hashString(str: string): string {
             onSelectPlaylist={(id) => {
               setSelectedDevice(null);
               setSelectedAudioCd(null);
-              setBurnModalData(null);
+              setIsBurnViewOpen(false);
               setSelectedPlaylistId(id);
               if (id === 'lib_party_shuffle') {
                 setPartyShuffleSeed(Date.now());
@@ -5518,7 +5535,7 @@ function hashString(str: string): string {
             selectedDeviceId={selectedDevice?.id}
             onSelectDevice={(dev) => {
               setSelectedAudioCd(null);
-              setBurnModalData(null);
+              setIsBurnViewOpen(false);
               setSelectedDevice(dev);
             }}
             onEjectDevice={handleEjectDevice}
@@ -5527,7 +5544,7 @@ function hashString(str: string): string {
             selectedAudioCdId={selectedAudioCd?.id}
             onSelectAudioCd={(cd) => {
               setSelectedDevice(null);
-              setBurnModalData(null);
+              setIsBurnViewOpen(false);
               setSelectedAudioCd(cd);
             }}
             onEjectAudioCd={handleEjectAudioCd}
@@ -5542,19 +5559,22 @@ function hashString(str: string): string {
               setCdInfoTrigger(n => n + 1);
             }}
             blankBurners={blankBurners}
-            selectedBlankBurnerId={burnModalData ? (burnModalData.burnerId || blankBurners[0]?.id || null) : null}
-            burnQueueCount={burnModalData?.tracks.length || 0}
+            selectedBlankBurnerId={isBurnViewOpen ? (sessionBurnQueue.burnerId || blankBurners[0]?.id || null) : null}
+            burnQueueCount={sessionBurnQueue.tracks.length}
             onSelectBlankBurner={(burner) => {
               setSelectedDevice(null);
               setSelectedAudioCd(null);
-              setBurnModalData(prev => ({
-                playlistName: prev?.playlistName || 'ClassiTunes CD',
-                tracks: prev?.tracks || [],
+              setSessionBurnQueue(prev => ({
+                playlistName: prev.playlistName || 'ClassiTunes CD',
+                tracks: prev.tracks,
                 burnerId: burner.id,
+                burnedFilePaths: prev.burnedFilePaths,
               }));
+              setIsBurnViewOpen(true);
             }}
             onEjectBlankBurner={(devicePath) => {
               setBlankBurners(prev => prev.filter(b => b.devicePath !== devicePath));
+              setSessionBurnQueue(prev => ({ ...prev, burnedFilePaths: [] }));
               void ejectAudioCd(devicePath).catch(() => {});
               setTimeout(() => { void refreshDevices(); }, 1500);
             }}
@@ -5588,13 +5608,27 @@ function hashString(str: string): string {
                 playlistName={burnModalData.playlistName}
                 initialTracks={burnModalData.tracks}
                 preferredBurnerId={burnModalData.burnerId}
+                burnedFilePaths={sessionBurnQueue.burnedFilePaths}
                 theme={theme}
                 appSettings={appSettings}
+                onQueueChange={(nextTitle, nextTracks) => {
+                  setSessionBurnQueue(prev => ({
+                    ...prev,
+                    playlistName: nextTitle,
+                    tracks: nextTracks,
+                  }));
+                }}
+                onMarkTracksBurned={(paths) => {
+                  setSessionBurnQueue(prev => ({
+                    ...prev,
+                    burnedFilePaths: Array.from(new Set([...prev.burnedFilePaths, ...paths])),
+                  }));
+                }}
                 onOpenBurnSettings={() => {
                   setOptionsInitialTab('cd');
                   setIsOptionsOpen(true);
                 }}
-                onClose={() => setBurnModalData(null)}
+                onClose={() => setIsBurnViewOpen(false)}
               />
             </Suspense>
           ) : selectedAudioCd ? (
@@ -5834,10 +5868,13 @@ function hashString(str: string): string {
         onImportToDevice={handleDropTracksToDevice}
         onBurnTracksToCd={hasCdBurner ? (selectedForBurn) => {
           const activePl = playlists.find(p => p.id === selectedPlaylistId);
-          setBurnModalData({
-            playlistName: activePl?.name || 'ClassiTunes CD',
-            tracks: selectedForBurn,
-          });
+          setSessionBurnQueue(prev => ({
+            playlistName: prev.tracks.length > 0 ? prev.playlistName : (activePl?.name || 'ClassiTunes CD'),
+            tracks: [...prev.tracks, ...selectedForBurn],
+            burnerId: prev.burnerId,
+            burnedFilePaths: prev.burnedFilePaths,
+          }));
+          setIsBurnViewOpen(true);
         } : undefined}
         onPlayTrack={playTrack}
         onTogglePlay={togglePlay}

@@ -27,21 +27,91 @@ interface BurnCdViewProps {
   playlistName: string;
   initialTracks: Track[];
   preferredBurnerId?: string;
+  burnedFilePaths?: string[];
   theme: 'dark' | 'light';
   appSettings: AppSettings;
+  onQueueChange?: (playlistName: string, tracks: Track[]) => void;
+  onMarkTracksBurned?: (filePaths: string[]) => void;
   onOpenBurnSettings: () => void;
   onClose: () => void;
 }
 
 interface BurnQueueRow {
   uid: string;
+  sourceTrack: Track;
   filePath: string;
   title: string;
   artist: string;
   album: string;
+  albumArtist: string;
+  genre: string;
+  year: string;
   duration: number;
   sizeBytes?: number;
   checked: boolean;
+}
+
+type BurnColId =
+  | 'check'
+  | 'num'
+  | 'title'
+  | 'duration'
+  | 'artist'
+  | 'album'
+  | 'albumArtist'
+  | 'genre'
+  | 'year'
+  | 'order'
+  | 'status';
+
+const DEFAULT_BURN_COL_WIDTHS: Record<BurnColId, number> = {
+  check: 36,
+  num: 38,
+  title: 220,
+  duration: 60,
+  artist: 150,
+  album: 145,
+  albumArtist: 135,
+  genre: 105,
+  year: 64,
+  order: 92,
+  status: 88,
+};
+
+const MIN_BURN_COL_WIDTHS: Record<BurnColId, number> = {
+  check: 32,
+  num: 32,
+  title: 100,
+  duration: 48,
+  artist: 80,
+  album: 80,
+  albumArtist: 80,
+  genre: 64,
+  year: 52,
+  order: 76,
+  status: 64,
+};
+
+const LS_BURN_WIDTHS = 'classitunes_burn_col_widths';
+
+function loadBurnColWidths(): Record<BurnColId, number> {
+  try {
+    const raw = localStorage.getItem(LS_BURN_WIDTHS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const merged = { ...DEFAULT_BURN_COL_WIDTHS };
+        for (const key of Object.keys(DEFAULT_BURN_COL_WIDTHS) as BurnColId[]) {
+          const v = Number(parsed[key]);
+          if (Number.isFinite(v) && v >= MIN_BURN_COL_WIDTHS[key]) {
+            merged[key] = v;
+          }
+        }
+        return merged;
+      }
+    }
+  } catch {}
+  return { ...DEFAULT_BURN_COL_WIDTHS };
 }
 
 function formatDuration(secs: number): string {
@@ -55,12 +125,16 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
   playlistName,
   initialTracks,
   preferredBurnerId,
+  burnedFilePaths = [],
   theme,
   appSettings,
+  onQueueChange,
+  onMarkTracksBurned,
   onOpenBurnSettings,
   onClose,
 }) => {
   const isLight = theme === 'light';
+  const burnedFileSet = useMemo(() => new Set(burnedFilePaths), [burnedFilePaths]);
 
   const [discTitle, setDiscTitle] = useState<string>(playlistName || 'ClassiTunes CD');
   const [rows, setRows] = useState<BurnQueueRow[]>([]);
@@ -72,14 +146,107 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
   const [progress, setProgress] = useState<CdBurnProgressEvent | null>(null);
   const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [dragRowIdx, setDragRowIdx] = useState<number | null>(null);
+  const [colWidths, setColWidths] = useState<Record<BurnColId, number>>(() => loadBurnColWidths());
+  const isResizingColRef = React.useRef(false);
+
+  const handleResizeStart = (e: React.MouseEvent, colId: BurnColId) => {
+    e.preventDefault();
+    e.stopPropagation();
+    isResizingColRef.current = true;
+    document.body.style.cursor = 'col-resize';
+    const startX = e.clientX;
+    const startW = colWidths[colId] ?? DEFAULT_BURN_COL_WIDTHS[colId];
+    const minW = MIN_BURN_COL_WIDTHS[colId];
+
+    const onMove = (ev: MouseEvent) => {
+      const nextW = Math.max(minW, Math.round(startW + (ev.clientX - startX)));
+      setColWidths((prev) => ({ ...prev, [colId]: nextW }));
+    };
+
+    const onUp = (ev: MouseEvent) => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      document.body.style.cursor = '';
+      setTimeout(() => {
+        isResizingColRef.current = false;
+      }, 0);
+      const finalW = Math.max(minW, Math.round(startW + (ev.clientX - startX)));
+      setColWidths((prev) => {
+        const updated = { ...prev, [colId]: finalW };
+        try {
+          localStorage.setItem(LS_BURN_WIDTHS, JSON.stringify(updated));
+        } catch {}
+        return updated;
+      });
+    };
+
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  };
+
+  const totalTableWidth = useMemo(
+    () => (Object.keys(DEFAULT_BURN_COL_WIDTHS) as BurnColId[]).reduce((s, k) => s + (colWidths[k] ?? DEFAULT_BURN_COL_WIDTHS[k]), 0),
+    [colWidths]
+  );
 
   const discFormat = appSettings.cdBurnFormat || 'AUDIO_CD';
   const writeSpeed = appSettings.cdBurnSpeed ?? 16;
   const gapSeconds = discFormat === 'AUDIO_CD' ? (appSettings.cdBurnGapSeconds ?? 2) : 0;
   const ejectAfter = appSettings.cdBurnEjectAfter !== false;
+  const [sortConfig, setSortConfig] = useState<{
+    field: 'title' | 'duration' | 'artist' | 'album' | 'albumArtist' | 'genre' | 'year';
+    asc: boolean;
+  } | null>(null);
 
-  // Populate editable burn queue whenever initialTracks change
+  const syncQueueToParent = useCallback(
+    (nextTitle: string, nextRows: BurnQueueRow[]) => {
+      if (!onQueueChange) return;
+      const mapped: Track[] = nextRows.map((r) => {
+        const parsedYear = r.year.trim() ? parseInt(r.year.trim(), 10) : undefined;
+        return {
+          ...r.sourceTrack,
+          title: r.title,
+          artist: r.artist,
+          album: r.album,
+          albumArtist: r.albumArtist || undefined,
+          genre: r.genre || r.sourceTrack.genre,
+          year: parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,
+        };
+      });
+      onQueueChange(nextTitle, mapped);
+    },
+    [onQueueChange]
+  );
+
+  const handleSortByColumn = (field: 'title' | 'duration' | 'artist' | 'album' | 'albumArtist' | 'genre' | 'year') => {
+    if (isBurning || isResizingColRef.current) return;
+    const nextAsc = sortConfig?.field === field ? !sortConfig.asc : true;
+    setSortConfig({ field, asc: nextAsc });
+    setRows((prev) => {
+      const next = [...prev];
+      next.sort((a, b) => {
+        const cmp =
+          field === 'duration'
+            ? (a.duration || 0) - (b.duration || 0)
+            : field === 'year'
+            ? (parseInt(a.year || '0', 10) || 0) - (parseInt(b.year || '0', 10) || 0)
+            : (a[field] || '').localeCompare(b[field] || '', undefined, {
+                sensitivity: 'base',
+                numeric: true,
+              });
+        return nextAsc ? cmp : -cmp;
+      });
+      syncQueueToParent(discTitle, next);
+      return next;
+    });
+  };
+
+  // Populate editable burn queue only when initialTracks length/IDs change from outside (e.g. drop or Copy to -> Burn to CD)
+  const lastExternalSigRef = React.useRef<string>('');
   useEffect(() => {
+    const sig = `${playlistName}::${initialTracks.map((t) => t.id).join(',')}`;
+    if (lastExternalSigRef.current === sig) return;
+    lastExternalSigRef.current = sig;
     setDiscTitle(playlistName || 'ClassiTunes CD');
     setStatusBanner(null);
     setProgress(null);
@@ -88,10 +255,14 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
         .filter((t) => Boolean(t.filePath && t.filePath.trim().length > 0))
         .map((t, idx) => ({
           uid: `${t.id}_${idx}`,
+          sourceTrack: t,
           filePath: t.filePath!,
           title: t.title || 'Untitled Track',
           artist: t.artist || 'Unknown Artist',
           album: t.album || '',
+          albumArtist: t.albumArtist || t.artist || '',
+          genre: t.genre || '',
+          year: t.year ? String(t.year) : '',
           duration: t.duration || 0,
           sizeBytes: t.sizeBytes,
           checked: true,
@@ -187,12 +358,24 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
     setRows((prev) => prev.map((r) => (r.uid === uid ? { ...r, checked: !r.checked } : r)));
   };
 
-  const updateRowField = (uid: string, field: 'title' | 'artist', value: string) => {
-    setRows((prev) => prev.map((r) => (r.uid === uid ? { ...r, [field]: value } : r)));
+  const updateRowField = (
+    uid: string,
+    field: 'title' | 'artist' | 'album' | 'albumArtist' | 'genre' | 'year',
+    value: string
+  ) => {
+    setRows((prev) => {
+      const next = prev.map((r) => (r.uid === uid ? { ...r, [field]: value } : r));
+      syncQueueToParent(discTitle, next);
+      return next;
+    });
   };
 
   const removeRow = (uid: string) => {
-    setRows((prev) => prev.filter((r) => r.uid !== uid));
+    setRows((prev) => {
+      const next = prev.filter((r) => r.uid !== uid);
+      syncQueueToParent(discTitle, next);
+      return next;
+    });
   };
 
   const moveRow = (fromIdx: number, toIdx: number) => {
@@ -201,6 +384,7 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
       const next = [...prev];
       const [moved] = next.splice(fromIdx, 1);
       next.splice(toIdx, 0, moved);
+      syncQueueToParent(discTitle, next);
       return next;
     });
   };
@@ -237,6 +421,7 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
       });
 
       if (res.success) {
+        onMarkTracksBurned?.(checkedRows.map((r) => r.filePath));
         setStatusBanner({
           type: 'success',
           text: `${discFormat === 'AUDIO_CD' ? 'Audio CD' : 'MP3 CD'} burned successfully (${res.burnedTracks} tracks)!`,
@@ -291,37 +476,28 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
             : 'bg-[#1a1a1d] border-[#2a2a2e]'
         }`}
       >
-        {/* Left: Burner Drive Selector + Disc Title + Media Status */}
-        <div className="flex items-center gap-2 min-w-0">
-          <Flame className={`w-4 h-4 shrink-0 ${isLight ? 'text-orange-600' : 'text-amber-400'}`} />
-
-          {burners.length > 0 ? (
-            <select
-              value={selectedBurnerId}
-              disabled={isBurning}
-              onChange={(e) => setSelectedBurnerId(e.target.value)}
-              className={`px-2 py-1 rounded-md border text-[11px] font-medium outline-none max-w-[200px] ${
-                isLight
-                  ? 'bg-white border-gray-300 text-gray-800'
-                  : 'bg-[#121214] border-[#3a3a40] text-gray-200'
-              }`}
-              title="Target CD/DVD Burner"
-            >
-              {burners.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="text-[11px] text-amber-500 font-medium">No burner detected</span>
-          )}
+        {/* Far Left: Burn Settings + Blank Disc Status */}
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenBurnSettings}
+            disabled={isBurning}
+            className={`px-2.5 py-1 rounded-md border text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 ${
+              isLight
+                ? 'bg-white hover:bg-gray-100 border-gray-300 text-gray-700'
+                : 'bg-[#252529] hover:bg-[#303036] border-[#3a3a40] text-gray-200'
+            }`}
+            title="Configure Disc Format, Write Speed, Gap, and Eject in Preferences"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span>Burn Settings</span>
+          </button>
 
           <button
             type="button"
             disabled={isScanning || isBurning}
             onClick={() => void refreshBurners()}
-            title="Refresh optical drives and blank disc status"
+            title="Refresh blank disc status"
             className={`p-1 rounded-md border transition-colors cursor-pointer disabled:opacity-40 ${
               isLight
                 ? 'bg-white hover:bg-gray-100 border-gray-300 text-gray-600'
@@ -331,7 +507,7 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
           </button>
 
-          {activeBurner && (
+          {activeBurner ? (
             activeBurner.mediaWritable ? (
               <span className="text-[10px] font-semibold text-emerald-500 flex items-center gap-1 shrink-0">
                 <CheckCircle2 className="w-3 h-3" />
@@ -343,6 +519,8 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
                 Insert Blank Disc
               </span>
             )
+          ) : (
+            <span className="text-[11px] text-amber-500 font-medium">No burner detected</span>
           )}
         </div>
 
@@ -419,23 +597,8 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
           )}
         </div>
 
-        {/* Far Right: Burn Settings + Burn Disc + Close */}
+        {/* Far Right: Burn Disc + Close */}
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenBurnSettings}
-            disabled={isBurning}
-            className={`px-2.5 py-1 rounded-md border text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 ${
-              isLight
-                ? 'bg-white hover:bg-gray-100 border-gray-300 text-gray-700'
-                : 'bg-[#252529] hover:bg-[#303036] border-[#3a3a40] text-gray-200'
-            }`}
-            title="Configure Disc Format, Write Speed, Gap, and Eject in Preferences"
-          >
-            <Settings className="w-3.5 h-3.5" />
-            <span>Burn Settings</span>
-          </button>
-
           {!isBurning ? (
             <button
               type="button"
@@ -506,7 +669,23 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
             <span>No songs in the burn queue.</span>
           </div>
         ) : (
-          <table className={`w-full text-left border-collapse ${rowTextClass} min-w-[740px]`}>
+          <table
+            className={`table-fixed text-left border-collapse ${rowTextClass}`}
+            style={{ width: `max(100%, ${totalTableWidth}px)` }}
+          >
+            <colgroup>
+              <col style={{ width: `${colWidths.check}px` }} />
+              <col style={{ width: `${colWidths.num}px` }} />
+              <col style={{ width: `${colWidths.title}px` }} />
+              <col style={{ width: `${colWidths.duration}px` }} />
+              <col style={{ width: `${colWidths.artist}px` }} />
+              <col style={{ width: `${colWidths.album}px` }} />
+              <col style={{ width: `${colWidths.albumArtist}px` }} />
+              <col style={{ width: `${colWidths.genre}px` }} />
+              <col style={{ width: `${colWidths.year}px` }} />
+              <col style={{ width: `${colWidths.order}px` }} />
+              <col style={{ width: `${colWidths.status}px` }} />
+            </colgroup>
             <thead
               className={`sticky top-0 z-10 border-b text-[11px] font-semibold ${
                 isLight
@@ -515,7 +694,7 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
               }`}
             >
               <tr>
-                <th className="w-9 px-2 py-1.5 text-center">
+                <th className="relative px-2 py-1.5 text-center">
                   <input
                     type="checkbox"
                     checked={allChecked}
@@ -524,14 +703,109 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
                     className="accent-blue-600 cursor-pointer align-middle"
                     title="Select / deselect all tracks"
                   />
+                  <div
+                    onMouseDown={(e) => handleResizeStart(e, 'check')}
+                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/50"
+                  />
                 </th>
-                <th className="w-9 px-2 py-1.5 text-center">#</th>
-                <th className="px-2 py-1.5 min-w-[200px]">Title</th>
-                <th className="w-16 px-2 py-1.5 text-right">Time</th>
-                <th className="px-2 py-1.5 min-w-[150px]">Artist</th>
-                <th className="px-2 py-1.5 min-w-[150px]">Album</th>
-                <th className="w-24 px-2 py-1.5 text-center">Order</th>
-                <th className="w-24 px-3 py-1.5 text-right">Status</th>
+                <th className="relative px-2 py-1.5 text-center">
+                  #
+                  <div
+                    onMouseDown={(e) => handleResizeStart(e, 'num')}
+                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/50"
+                  />
+                </th>
+                <th
+                  onClick={() => handleSortByColumn('title')}
+                  title="Click to sort burn order by Title"
+                  className="relative px-2 py-1.5 cursor-pointer select-none hover:text-blue-500 transition-colors truncate"
+                >
+                  Title {sortConfig?.field === 'title' ? (sortConfig.asc ? '▲' : '▼') : ''}
+                  <div
+                    onMouseDown={(e) => handleResizeStart(e, 'title')}
+                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/50"
+                  />
+                </th>
+                <th
+                  onClick={() => handleSortByColumn('duration')}
+                  title="Click to sort burn order by Time"
+                  className="relative px-2 py-1.5 text-right cursor-pointer select-none hover:text-blue-500 transition-colors truncate"
+                >
+                  Time {sortConfig?.field === 'duration' ? (sortConfig.asc ? '▲' : '▼') : ''}
+                  <div
+                    onMouseDown={(e) => handleResizeStart(e, 'duration')}
+                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/50"
+                  />
+                </th>
+                <th
+                  onClick={() => handleSortByColumn('artist')}
+                  title="Click to sort burn order by Artist"
+                  className="relative px-2 py-1.5 cursor-pointer select-none hover:text-blue-500 transition-colors truncate"
+                >
+                  Artist {sortConfig?.field === 'artist' ? (sortConfig.asc ? '▲' : '▼') : ''}
+                  <div
+                    onMouseDown={(e) => handleResizeStart(e, 'artist')}
+                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/50"
+                  />
+                </th>
+                <th
+                  onClick={() => handleSortByColumn('album')}
+                  title="Click to sort burn order by Album"
+                  className="relative px-2 py-1.5 cursor-pointer select-none hover:text-blue-500 transition-colors truncate"
+                >
+                  Album {sortConfig?.field === 'album' ? (sortConfig.asc ? '▲' : '▼') : ''}
+                  <div
+                    onMouseDown={(e) => handleResizeStart(e, 'album')}
+                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/50"
+                  />
+                </th>
+                <th
+                  onClick={() => handleSortByColumn('albumArtist')}
+                  title="Click to sort burn order by Album Artist"
+                  className="relative px-2 py-1.5 cursor-pointer select-none hover:text-blue-500 transition-colors truncate"
+                >
+                  Album Artist {sortConfig?.field === 'albumArtist' ? (sortConfig.asc ? '▲' : '▼') : ''}
+                  <div
+                    onMouseDown={(e) => handleResizeStart(e, 'albumArtist')}
+                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/50"
+                  />
+                </th>
+                <th
+                  onClick={() => handleSortByColumn('genre')}
+                  title="Click to sort burn order by Genre"
+                  className="relative px-2 py-1.5 cursor-pointer select-none hover:text-blue-500 transition-colors truncate"
+                >
+                  Genre {sortConfig?.field === 'genre' ? (sortConfig.asc ? '▲' : '▼') : ''}
+                  <div
+                    onMouseDown={(e) => handleResizeStart(e, 'genre')}
+                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/50"
+                  />
+                </th>
+                <th
+                  onClick={() => handleSortByColumn('year')}
+                  title="Click to sort burn order by Year"
+                  className="relative px-2 py-1.5 cursor-pointer select-none hover:text-blue-500 transition-colors truncate"
+                >
+                  Year {sortConfig?.field === 'year' ? (sortConfig.asc ? '▲' : '▼') : ''}
+                  <div
+                    onMouseDown={(e) => handleResizeStart(e, 'year')}
+                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/50"
+                  />
+                </th>
+                <th className="relative px-2 py-1.5 text-center truncate">
+                  Order
+                  <div
+                    onMouseDown={(e) => handleResizeStart(e, 'order')}
+                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/50"
+                  />
+                </th>
+                <th className="relative px-3 py-1.5 text-right truncate">
+                  Status
+                  <div
+                    onMouseDown={(e) => handleResizeStart(e, 'status')}
+                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-500/50"
+                  />
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -545,10 +819,13 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
                   progress.currentIndex === trackNumInBurn &&
                   !progress.isComplete;
                 const isDoneTrack =
-                  progress &&
-                  trackNumInBurn !== null &&
-                  ((progress.phase === 'complete' && progress.isComplete) ||
-                    (progress.phase === 'burning' && progress.currentIndex > trackNumInBurn));
+                  burnedFileSet.has(row.filePath) ||
+                  Boolean(
+                    progress &&
+                      trackNumInBurn !== null &&
+                      ((progress.phase === 'complete' && progress.isComplete) ||
+                        (progress.phase === 'burning' && progress.currentIndex > trackNumInBurn))
+                  );
 
                 return (
                   <tr
@@ -612,8 +889,47 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
                         className={inlineInputCls}
                       />
                     </td>
-                    <td className={`px-2 ${cellPy} truncate ${isLight ? 'text-gray-600' : 'text-gray-400'}`}>
-                      {row.album}
+                    <td className={`px-1.5 ${cellPy}`}>
+                      <input
+                        type="text"
+                        value={row.album}
+                        disabled={isBurning}
+                        placeholder="Album"
+                        onChange={(e) => updateRowField(row.uid, 'album', e.target.value)}
+                        className={inlineInputCls}
+                      />
+                    </td>
+                    <td className={`px-1.5 ${cellPy}`}>
+                      <input
+                        type="text"
+                        value={row.albumArtist}
+                        disabled={isBurning}
+                        placeholder="Album Artist"
+                        onChange={(e) => updateRowField(row.uid, 'albumArtist', e.target.value)}
+                        className={inlineInputCls}
+                      />
+                    </td>
+                    <td className={`px-1.5 ${cellPy}`}>
+                      <input
+                        type="text"
+                        value={row.genre}
+                        disabled={isBurning}
+                        placeholder="Genre"
+                        onChange={(e) => updateRowField(row.uid, 'genre', e.target.value)}
+                        className={inlineInputCls}
+                      />
+                    </td>
+                    <td className={`px-1.5 ${cellPy}`}>
+                      <input
+                        type="text"
+                        value={row.year}
+                        disabled={isBurning}
+                        placeholder="YYYY"
+                        onChange={(e) =>
+                          updateRowField(row.uid, 'year', e.target.value.replace(/[^0-9]/g, '').slice(0, 4))
+                        }
+                        className={`${inlineInputCls} font-mono`}
+                      />
                     </td>
                     <td className={`px-2 ${cellPy} text-center`}>
                       <div className="inline-flex items-center gap-0.5">
@@ -647,19 +963,19 @@ export const BurnCdView: React.FC<BurnCdViewProps> = ({
                       </div>
                     </td>
                     <td className={`px-3 ${cellPy} text-right whitespace-nowrap`}>
-                      {isDoneTrack ? (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-500">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Done
-                        </span>
-                      ) : isActiveTrack ? (
+                      {isActiveTrack ? (
                         <span className={`inline-flex items-center gap-1 text-[11px] capitalize ${isLight ? 'text-blue-600' : 'text-cyan-400'}`}>
                           <Loader2 className="w-3 h-3 animate-spin" />
                           {progress.phase}
                         </span>
+                      ) : isDoneTrack ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-500">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Finished
+                        </span>
                       ) : (
                         <span className={`text-[10px] ${isLight ? 'text-gray-400' : 'text-gray-600'}`}>
-                          {row.checked ? 'Ready' : 'Skipped'}
+                          {row.checked ? 'Ready' : 'Skip'}
                         </span>
                       )}
                     </td>

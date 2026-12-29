@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Maximize2, Minimize2, Sparkles, Activity, Radio, Orbit, Sun } from 'lucide-react';
+import { X, Maximize2, Minimize2, Sparkles } from 'lucide-react';
 import { audioEngine } from '../services/audioEngine';
 import { VisualizerMode } from '../types';
 
@@ -325,53 +325,24 @@ export const VisualizerModal: React.FC<VisualizerModalProps> = ({
           </div>
         </div>
 
-        {/* Visualizer Mode Selector */}
-        <div className="flex items-center gap-2 bg-gray-800/80 p-1 rounded-lg border border-gray-700">
-          <button
-            onClick={() => setMode('classic_bars')}
-            className={`px-2.5 py-1 rounded text-xs flex items-center gap-1.5 transition-colors ${
-              mode === 'classic_bars' ? 'bg-blue-600 text-white font-bold' : 'text-gray-400 hover:text-white'
-            }`}
+        {/* Visualizer Mode Dropdown Selector */}
+        <div className="flex items-center gap-2 bg-gray-800/80 px-2.5 py-1 rounded-lg border border-gray-700">
+          <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          <label htmlFor="visualizer-mode-select" className="text-xs text-gray-300 font-medium shrink-0">
+            Visualizer
+          </label>
+          <select
+            id="visualizer-mode-select"
+            value={mode}
+            onChange={(e) => setMode(e.target.value as VisualizerMode)}
+            className="bg-gray-900 text-white text-xs font-medium px-2.5 py-1 rounded border border-gray-600 focus:border-cyan-500 outline-none cursor-pointer"
           >
-            <Activity className="w-3.5 h-3.5" />
-            <span>Spectrum</span>
-          </button>
-          <button
-            onClick={() => setMode('laser_wave')}
-            className={`px-2.5 py-1 rounded text-xs flex items-center gap-1.5 transition-colors ${
-              mode === 'laser_wave' ? 'bg-blue-600 text-white font-bold' : 'text-gray-400 hover:text-white'
-            }`}
-          >
-            <Radio className="w-3.5 h-3.5" />
-            <span>Oscilloscope</span>
-          </button>
-          <button
-            onClick={() => setMode('frequency_ring')}
-            className={`px-2.5 py-1 rounded text-xs flex items-center gap-1.5 transition-colors ${
-              mode === 'frequency_ring' ? 'bg-blue-600 text-white font-bold' : 'text-gray-400 hover:text-white'
-            }`}
-          >
-            <Orbit className="w-3.5 h-3.5" />
-            <span>Radial Ring</span>
-          </button>
-          <button
-            onClick={() => setMode('cosmic_particles')}
-            className={`px-2.5 py-1 rounded text-xs flex items-center gap-1.5 transition-colors ${
-              mode === 'cosmic_particles' ? 'bg-blue-600 text-white font-bold' : 'text-gray-400 hover:text-white'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Cosmic</span>
-          </button>
-          <button
-            onClick={() => setMode('retro_grid')}
-            className={`px-2.5 py-1 rounded text-xs flex items-center gap-1.5 transition-colors ${
-              mode === 'retro_grid' ? 'bg-blue-600 text-white font-bold' : 'text-gray-400 hover:text-white'
-            }`}
-          >
-            <Sun className="w-3.5 h-3.5" />
-            <span>Synthwave</span>
-          </button>
+            <option value="classic_bars">Spectrum</option>
+            <option value="laser_wave">Oscilloscope</option>
+            <option value="frequency_ring">Radial Ring</option>
+            <option value="cosmic_particles">Cosmic</option>
+            <option value="retro_grid">Synthwave</option>
+          </select>
         </div>
 
         {/* Controls */}

@@ -746,7 +746,6 @@ const SidebarComponent: React.FC<SidebarProps> = ({
                 const isFolder = pl.isFolder;
                 const isEditing = editingPlaylistId === pl.id;
                 const isCollapsed = pl.collapsed ?? false;
-                const count = trackCounts[pl.id] ?? (isFolder ? 0 : pl.trackIds.length);
                 const children = isFolder ? userPlaylists.filter(c => c.parentId === pl.id) : [];
 
                 return (
@@ -858,9 +857,6 @@ const SidebarComponent: React.FC<SidebarProps> = ({
 
                       {!isEditing && (
                         <div className="flex items-center gap-1 shrink-0">
-                          <span className={`text-[10px] pointer-events-none ${isSelected ? 'text-white' : isLight ? 'text-gray-600' : 'text-gray-500'}`}>
-                            {count}
-                          </span>
                           {isSmart && onEditSmartPlaylist && (
                             <button
                               onClick={(e) => {
