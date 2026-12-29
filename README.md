@@ -6,6 +6,7 @@
 
   <p>
     <a href="#key-features">Features</a> •
+    <a href="#audio-cd-playback-ripping--disc-burning">CD Ripping & Burning</a> •
     <a href="#mini-player--native-desktop-integration">Mini Player & OS UI</a> •
     <a href="#hardware-device-synchronization">Device Sync</a> •
     <a href="#supported-audio-formats">Formats</a> •
@@ -25,7 +26,7 @@
 
 ## Overview
 
-**ClassiTunes** brings the golden era of classic desktop jukeboxes into the modern era. Combining the familiar clarity of classic iTunes-inspired navigation with high-performance native desktop engineering, ClassiTunes delivers local library indexing for 10,000+ tracks, a native Rust audio engine, a 10-band graphic equalizer, direct physical metadata tagging, smart & M3U playlists, a floating Mini Player, and seamless hardware device synchronization (iPods, MP3 players, and Android DAPs).
+**ClassiTunes** brings the golden era of classic desktop jukeboxes into the modern era. Combining the familiar clarity of classic iTunes-inspired navigation with high-performance native desktop engineering, ClassiTunes delivers local library indexing for 10,000+ tracks, a native Rust audio engine, a 10-band graphic equalizer, direct physical metadata tagging, Audio CD playback & ripping, Audio CD & MP3 CD burning, online MusicBrainz & Apple iTunes metadata lookup, smart & M3U playlists, a floating Mini Player, and seamless hardware device synchronization (iPods, MP3 players, and Android DAPs).
 
 Powered by **Tauri v2** (Rust + React 19), ClassiTunes is **local-first** with zero third-party telemetry.
 
@@ -44,8 +45,7 @@ Powered by **Tauri v2** (Rust + React 19), ClassiTunes is **local-first** with z
 - **Keep Awake During Playback:** Optional sleep prevention while music is actively playing.
 
 ### 📁 Library Management, Playlists & Discovery
-- **Flexible Browsing Modes:** Switch between **Detailed List View** (customizable/reorderable sortable columns, star ratings, play counts, checkboxes) and **Album Grid View** (with optional alphabetical grouping and sort by Album, Artist, Year, or Genre).
-- **Live List View Density:** Adjust row spacing in real time under **Options → Appearance** (*Compact*, *Normal*, or *Cozy*), alongside **Dark**, **Light**, and **System Default** themes and a transparency toggle.
+- **Flexible Browsing Modes:** Switch between **Detailed List View** (customizable, resizable, and reorderable columns via **View → Customize Columns…**, translucent rubber-band selection box, star ratings, play counts, checkboxes) and **Album Grid View** (with optional alphabetical grouping and sort by Album, Artist, Year, or Genre), alongside **Dark**, **Light**, and **System Default** themes and a transparency toggle.
 - **Smart Multi-Word & Fuzzy Search:** Scoped to your active view, playlist, or connected device. Supports multi-word partial matching (e.g., `ikaw yeng` matches `Ikaw (2024) - Yeng`), diacritic-insensitive matching (`Celine` matches `Céline`), and apostrophe-agnostic matching (`dont` matches `don't`).
 - **Duplicate Finder:** Classic iTunes-style **View → Show Duplicate Items** (`Title + Artist`) and **Show Exact Duplicate Items** (`Title + Artist + Album`) with a one-click banner to return to all items.
 - **Smart Playlists & Playlist Folders:** Organize playlists into collapsible nested folders, or build rule-based Smart Playlists matching *All* or *Any* criteria (Artist, Genre, Rating, Year, Play Count, BPM, Format, Media Kind, Last Played, etc.).
@@ -60,6 +60,32 @@ Powered by **Tauri v2** (Rust + React 19), ClassiTunes is **local-first** with z
   - **M4A, M4B, MP4:** Native MP4 `ilst` atom tagging via Rust `mp4ameta` (with clean audio-stream handoff so editing the currently playing track avoids audio glitches).
   - **FLAC & OGG:** Native Vorbis comment tagging via `lofty`.
 - **Embedded Artwork & Lyrics Inspector:** Extract, replace, paste, preview, or remove embedded cover art, and view/edit embedded lyrics.
+- **Online Song Metadata Lookup (`Edit → Get Song Info…`):** Automatically look up missing or messy tags and 600×600 cover art for single or multi-selected/checked songs using **MusicBrainz**, **Apple iTunes**, or **Both** (with partial-match scoring and an optional *"Only fill missing fields"* safeguard), writing tags and embedded artwork directly to disk on Apply.
+
+---
+
+## Audio CD Playback, Ripping & Disc Burning
+
+ClassiTunes includes full cross-platform optical disc support modeled after classic iTunes:
+
+### 💿 Audio CD Playback & Ripping
+- **Direct Audio CD Playback:** Play Red Book Audio CDs directly from the **DEVICES** sidebar with full seeking, playback controls, and customizable/resizable CD track columns.
+- **MP3 / Audio Data Disc Playback:** Insert data CDs/DVDs containing MP3, M4A, FLAC, WAV, or OGG files to browse and play them read-only with full embedded ID3/MP4/Vorbis tag reading.
+- **Multi-Format CD Ripping:** Rip checked tracks (skipping unchecked tracks cleanly with `Skip` status) into your Music folder in **FLAC** (44.1 kHz / 16-bit lossless), **AAC (`.m4a`, 128–256 kbps)**, **MP3 (128–320 kbps)**, **OGG Vorbis (128–320 kbps, with FFmpeg)**, or **WAV (1411 kbps PCM)**.
+  - Live per-track ripping progress bar in the top LCD display, silent background Library import as each track completes, optional auto-eject on completion, and a classic completion chime.
+- **Get CD Info (MusicBrainz + Apple iTunes + Local Persistence):**
+  - Open **Get CD Info** to auto-identify discs via **MusicBrainz** (DiscID + Fuzzy TOC), search **Apple iTunes**, or combine **Both** (automatic MusicBrainz tracklist + Apple iTunes 600×600 cover art & genre enrichment), or edit album/track metadata and paste artwork from your clipboard manually.
+  - All fetched or manually entered CD metadata and compressed 600×600 covers persist locally per disc across view switches and app restarts.
+
+### 🔥 Audio CD & MP3 CD Burning
+- **Blank Disc Detection & Drag-and-Drop Queue:** Insert a blank CD-R/CD-RW to reveal the optical burner under **DEVICES**, or right-click any playlist/tracks → **Copy to → Burn to CD** (automatically shown when a burner is detected).
+- **Two Disc Formats (configured under `Options → Audio CD`):**
+  - **Audio CD (Red Book CD-DA):** Decodes any supported format (FLAC, MP3, M4A, ALAC, OGG, WAV, etc.) to 44.1 kHz / 16-bit stereo PCM with configurable write speed, 0s or 2s track gap, and 80-minute capacity meter.
+  - **MP3 CD (ISO-9660 / Joliet Data Disc):** Packs hundreds of MP3 tracks onto a single 700 MB disc (transcoding non-MP3 tracks automatically) with a live MB capacity meter.
+- **Cross-Platform Native Burn Backends:**
+  - **Windows:** Native Win32 COM **IMAPIv2** (`MsftDiscMaster2` / `MsftDiscFormat2TrackAtOnce` / `MsftDiscFormat2Data`).
+  - **macOS:** Native `drutil burn -audio` / `drutil burn -iso9660 -joliet`.
+  - **Linux:** `wodim` / `cdrecord` + `genisoimage` / `xorriso`.
 
 ---
 
@@ -113,11 +139,11 @@ ClassiTunes includes a dedicated **Device Manager** modeled after classic deskto
 
 ## Device & OS Compatibility
 
-| Host Operating System | USB Mass Storage (MSC) | Classic iPod `iTunesDB` | Android (MTP) | iPhone / iPad (`idevice` Apps) | Audio Subsystem |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| **Windows 10 / 11** | ✅ (`GetLogicalDriveStringsW`, `IOCTL_STORAGE_QUERY`) | ✅ (FAT32 + `Hash58`) | ✅ (Native Win32 COM `IFileOperation`) | ✅ (Requires Apple Devices / iTunes `usbmuxd`) | WASAPI / DirectSound |
-| **macOS 12+ (Intel & Apple Silicon)** | ✅ (Mounted `/Volumes`) | ✅ (FAT32 & HFS+ + `Hash58`) | ⚠️ (Requires OS MTP mount) | ✅ (Built-in `usbmuxd`) | CoreAudio |
-| **Linux (Ubuntu, Fedora, Arch, Zorin, etc.)** | ✅ (`udisks2`, `/media`, `/run/media`) | ✅ (FAT32 + `Hash58`) | ✅ (GVFS / KIO / `jmtpfs`) | ✅ (`usbmuxd` service) | PipeWire / PulseAudio / ALSA |
+| Host Operating System | USB Mass Storage (MSC) | Classic iPod `iTunesDB` | Android (MTP) | iPhone / iPad (`idevice` Apps) | Audio CD Rip & Burn | Audio Subsystem |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **Windows 10 / 11** | ✅ (`GetLogicalDriveStringsW`, `IOCTL_STORAGE_QUERY`) | ✅ (FAT32 + `Hash58`) | ✅ (Native Win32 COM `IFileOperation`) | ✅ (Requires Apple Devices / iTunes `usbmuxd`) | ✅ (Win32 CDDA + IMAPIv2 + Media Foundation / FFmpeg) | WASAPI / DirectSound |
+| **macOS 12+ (Intel & Apple Silicon)** | ✅ (Mounted `/Volumes`) | ✅ (FAT32 & HFS+ + `Hash58`) | ⚠️ (Requires OS MTP mount) | ✅ (Built-in `usbmuxd`) | ✅ (CoreAudio `afconvert` + `drutil`) | CoreAudio |
+| **Linux (Ubuntu, Fedora, Arch, Zorin, etc.)** | ✅ (`udisks2`, `/media`, `/run/media`) | ✅ (FAT32 + `Hash58`) | ✅ (GVFS / KIO / `jmtpfs`) | ✅ (`usbmuxd` service) | ✅ (`CDROMREADAUDIO` + `ffmpeg` + `wodim`/`xorriso`) | PipeWire / PulseAudio / ALSA |
 
 > [!NOTE]
 > **iPhones & iPads:** Apple locks its built-in Music app (`MediaLibrary.sqlite`) behind the proprietary `AirTrafficControl` (ATC) protocol. ClassiTunes instead uses pure-Rust **`idevice`** (`usbmuxd` + `HouseArrest` + `AFC`) to sync music directly into compatible third-party iOS music apps (**VLC for Mobile**, **foobar2000 mobile**, **Flacbox**, **Evermusic**, **Doppler**, **Documents**). On Windows, Apple's free **Apple Devices** app (Microsoft Store) or iTunes is required for the `usbmuxd` USB driver—ClassiTunes displays a clear warning if it is missing.
@@ -216,8 +242,9 @@ Compiled installers and release artifacts are generated under `src-tauri/target/
 ClassiTunes/
 ├── src/                          # Frontend Application (React 19 + TypeScript + Vite + Tailwind CSS v4)
 │   ├── components/               # UI components (MenuBar, HeaderBar, MiniPlayer, Sidebar, ListView,
-│   │                             # AlbumGridView, DeviceManagerView, GetInfoModal, EqualizerModal,
-│   │                             # VisualizerModal, OptionsModal, SmartPlaylistModal, StatusBar)
+│   │                             # AlbumGridView, AudioCdView, BurnCdView, DeviceManagerView, GetInfoModal,
+│   │                             # GetSongInfoModal, EqualizerModal, VisualizerModal, OptionsModal,
+│   │                             # SmartPlaylistModal, StatusBar)
 │   ├── services/                 # Audio engine bridge, mediaStorage, metadataParser, updaterService
 │   ├── utils/                    # smartPlaylist, textUtils (diacritic/apostrophe/token search),
 │   │                             # m3uExport, csvExport, tauriWindow, platform, artworkGenerator
@@ -230,6 +257,8 @@ ClassiTunes/
     │   ├── mp3_device.rs         # USB mass storage, Windows MTP (Win32 COM IFileOperation), Linux MTP (GVFS/KIO/jmtpfs), diff sync
     │   ├── ios_device.rs         # Pure-Rust `idevice` (usbmuxd + HouseArrest + AFC) iOS music-app File Sharing sync
     │   ├── itunes_db.rs          # Classic iPod iTunesDB (mhsd 1/2/3, multi-playlist, Hash58), iTunesSD & streamed ArtworkDB
+    │   ├── cd_ripper.rs          # Cross-platform Audio CD playback/ripping, MusicBrainz + Apple iTunes lookup
+    │   ├── cd_burner.rs          # Cross-platform Audio CD (CD-DA) & MP3 CD burning (IMAPIv2, drutil, wodim/xorriso)
     │   ├── transcoder.rs         # Multi-threaded audio transcoding, resampling & mono downmix
     │   └── windows_taskbar.rs    # Windows Taskbar thumbnail media controls
     └── Cargo.toml                # Rust dependencies and release LTO optimizations
@@ -258,7 +287,7 @@ ClassiTunes/
 
 ## Privacy & Security
 
-- **Offline & Local by Default:** Your music library, metadata, play history, ratings, and artwork stay on your local disk. The only outbound network request is checking GitHub Releases when you use the built-in updater.
+- **Offline & Local by Default:** Your music library, metadata, play history, ratings, and artwork stay on your local disk. Outbound network requests only happen on explicit user actions: checking GitHub Releases via the built-in updater, or querying **MusicBrainz**, **Cover Art Archive**, and the public **Apple iTunes Search API** when you use **Get CD Info** or **Get Song Info**.
 - **Zero Third-Party Telemetry:** No tracking, analytics beacons, or advertising identifiers.
 - **Auditable & Open:** Built transparently with open-source dependencies under the MIT License.
 

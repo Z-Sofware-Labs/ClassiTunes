@@ -42,6 +42,7 @@ interface ListViewProps {
   selectedPlaylist?: Playlist | null;
   rowDensity?: 'compact' | 'normal' | 'cozy';
   onRowDensityChange?: (density: 'compact' | 'normal' | 'cozy') => void;
+  openColumnsTrigger?: number;
 }
 
 export type ColumnId = 
@@ -709,6 +710,7 @@ const ListViewComponent: React.FC<ListViewProps> = ({
   selectedPlaylist,
   rowDensity,
   onRowDensityChange,
+  openColumnsTrigger = 0,
 }) => {
 
 
@@ -818,6 +820,13 @@ const ListViewComponent: React.FC<ListViewProps> = ({
   const sortAsc = currentSort.asc;
   const [contextMenuTrackId, setContextMenuTrackId] = useState<string | null>(null);
   const [showColumnPicker, setShowColumnPicker] = useState<boolean>(false);
+  const lastColumnsTriggerRef = useRef<number>(openColumnsTrigger);
+  useEffect(() => {
+    if (openColumnsTrigger > lastColumnsTriggerRef.current) {
+      lastColumnsTriggerRef.current = openColumnsTrigger;
+      setShowColumnPicker(true);
+    }
+  }, [openColumnsTrigger]);
 
   const [internalRowHeight, setInternalRowHeight] = useState<'compact' | 'normal' | 'relaxed'>(() => {
     try {

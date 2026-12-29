@@ -17,7 +17,6 @@ import {
 } from '../services/updaterService';
 import {
   ThemePreference,
-  ListViewDensity,
   TranscodeFormat,
   TranscodeBitrate,
   CdRipFormat,
@@ -830,36 +829,6 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                 </div>
                 <p className={`mt-2 text-[10px] leading-relaxed ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
                   Select <b>System Default</b> to follow your operating system appearance, or lock ClassiTunes into Classic Dark or Silver Light mode.
-                </p>
-              </div>
-
-              {/* List View Density */}
-              <div className={`rounded-lg border p-3.5 ${isLight ? 'bg-white border-gray-300' : 'bg-[#202020] border-[#333]'}`}>
-                <div className="flex items-center justify-between gap-4">
-                  <label htmlFor="list-view-density-select" className="font-semibold text-xs">
-                    List View Density
-                  </label>
-                  <select
-                    id="list-view-density-select"
-                    value={draft.listViewDensity || 'normal'}
-                    onChange={e => {
-                      const next = { ...draft, listViewDensity: e.target.value as ListViewDensity };
-                      setDraft(next);
-                      onSave(next);
-                    }}
-                    className={`w-48 px-2.5 py-1.5 rounded-md border outline-none text-[11px] font-medium cursor-pointer ${
-                      isLight
-                        ? 'bg-gray-50 border-gray-300 focus:border-blue-500 text-gray-800'
-                        : 'bg-[#151515] border-[#3a3a3a] focus:border-cyan-500 text-gray-200'
-                    }`}
-                  >
-                    <option value="compact">Compact</option>
-                    <option value="normal">Normal (Default)</option>
-                    <option value="cozy">Cozy</option>
-                  </select>
-                </div>
-                <p className={`mt-2 text-[10px] leading-relaxed ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
-                  Choose <b>Compact</b> for the tightest rows, <b>Normal</b> for the default spacing, or <b>Cozy</b> for wider row spacing.
                 </p>
               </div>
 

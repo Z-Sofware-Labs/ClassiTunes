@@ -44,6 +44,8 @@ export interface MenuBarProps {
   // View
   viewMode: ViewMode;
   onViewModeChange: (mode: ViewMode) => void;
+  canCustomizeColumns?: boolean;
+  onCustomizeColumns?: () => void;
   isAlbumGrouped: boolean;
   onToggleAlbumGrouped: (grouped: boolean) => void;
   albumSortField: AlbumSortField;
@@ -271,6 +273,12 @@ const MenuBarComponent: React.FC<MenuBarProps> = (props) => {
           label: 'As Albums (Grid View)',
           checked: props.viewMode === 'grid',
           onClick: () => props.onViewModeChange('grid'),
+        },
+        {
+          type: 'action',
+          label: 'Customize Columns…',
+          disabled: props.canCustomizeColumns === false,
+          onClick: () => props.onCustomizeColumns?.(),
         },
         { type: 'separator' },
         {

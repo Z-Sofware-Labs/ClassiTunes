@@ -46,6 +46,7 @@ interface AudioCdViewProps {
   loadingTrackNumber: number | null;
   lookupTrigger?: number;
   infoTrigger?: number;
+  openColumnsTrigger?: number;
   activeRipSession?: {
     isRipping: boolean;
     discId: string | null;
@@ -267,6 +268,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
   loadingTrackNumber,
   lookupTrigger = 0,
   infoTrigger = 0,
+  openColumnsTrigger = 0,
   activeRipSession,
   onRipSessionStart,
   onRipSessionEnd,
@@ -285,6 +287,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const lastLookupTriggerRef = useRef<number>(lookupTrigger);
   const lastInfoTriggerRef = useRef<number>(infoTrigger);
+  const lastColumnsTriggerRef = useRef<number>(openColumnsTrigger);
 
   // Manual CD "Get Info" Modal State + Apple iTunes Album Search
   const [isCdInfoModalOpen, setIsCdInfoModalOpen] = useState(false);
@@ -819,6 +822,14 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
       openCdInfoModal();
     }
   }, [infoTrigger, openCdInfoModal]);
+
+  // Open CD column customization menu when invoked from View -> Customize Columns
+  useEffect(() => {
+    if (openColumnsTrigger > lastColumnsTriggerRef.current) {
+      lastColumnsTriggerRef.current = openColumnsTrigger;
+      openColumnMenuAt(window.innerWidth - 230, 118);
+    }
+  }, [openColumnsTrigger]);
 
   const saveCdInfoModal = () => {
     setAlbumTitle(cdInfoDraft.albumTitle);

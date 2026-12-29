@@ -3199,6 +3199,7 @@ fn build_native_global_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu
     // View Menu
     let view_list = mi("view_list", "As Songs (List View)", None)?;
     let view_grid = mi("view_grid", "As Albums (Grid View)", None)?;
+    let view_customize_columns = mi("view_customize_columns", "Customize Columns…", None)?;
     let view_mini = mi("window_mini_player", "Switch to Mini Player", Some("CmdOrCtrl+Shift+M"))?;
     let view_dups = mi("view_duplicates", "Show Duplicate Items", None)?;
     let view_exact_dups = mi("view_exact_duplicates", "Show Exact Duplicate Items", None)?;
@@ -3217,7 +3218,7 @@ fn build_native_global_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu
         .items(&[&theme_dark, &theme_light, &theme_system])
         .build()?;
     let view_menu = SubmenuBuilder::new(app, "View")
-        .items(&[&view_list, &view_grid])
+        .items(&[&view_list, &view_grid, &view_customize_columns])
         .separator()
         .item(&view_mini)
         .separator()

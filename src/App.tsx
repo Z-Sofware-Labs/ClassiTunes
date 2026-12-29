@@ -399,6 +399,7 @@ export default function App() {
   const [loadingCdTrackNumber, setLoadingCdTrackNumber] = useState<number | null>(null);
   const [cdLookupTrigger, setCdLookupTrigger] = useState<number>(0);
   const [cdInfoTrigger, setCdInfoTrigger] = useState<number>(0);
+  const [customizeColumnsTrigger, setCustomizeColumnsTrigger] = useState<number>(0);
   const [cdRipSession, setCdRipSession] = useState<{
     isRipping: boolean;
     discId: string | null;
@@ -5176,6 +5177,12 @@ function hashString(str: string): string {
       case 'edit_options': setOptionsInitialTab('general'); setIsOptionsOpen(true); break;
       case 'view_list': setViewMode('list'); break;
       case 'view_grid': setViewMode('grid'); break;
+      case 'view_customize_columns':
+        if (!burnModalData) {
+          if (!selectedAudioCd && viewMode !== 'list') setViewMode('list');
+          setCustomizeColumnsTrigger(n => n + 1);
+        }
+        break;
       case 'view_duplicates':
         setSelectedDevice(null);
         setDuplicateViewMode(prev => prev === 'duplicates' ? 'off' : 'duplicates');
@@ -5389,6 +5396,11 @@ function hashString(str: string): string {
             }}
             viewMode={viewMode}
             onViewModeChange={setViewMode}
+            canCustomizeColumns={!burnModalData}
+            onCustomizeColumns={() => {
+              if (!selectedAudioCd && viewMode !== 'list') setViewMode('list');
+              setCustomizeColumnsTrigger(n => n + 1);
+            }}
             isAlbumGrouped={isAlbumGrouped}
             onToggleAlbumGrouped={handleToggleAlbumGrouped}
             albumSortField={albumSortField}
@@ -5596,6 +5608,7 @@ function hashString(str: string): string {
                 loadingTrackNumber={loadingCdTrackNumber}
                 lookupTrigger={cdLookupTrigger}
                 infoTrigger={cdInfoTrigger}
+                openColumnsTrigger={customizeColumnsTrigger}
                 activeRipSession={cdRipSession}
                 onRipSessionStart={(discId, trackNumbers) => {
                   setCdRipSession({
@@ -5694,6 +5707,7 @@ function hashString(str: string): string {
               {viewMode === 'list' && (
                 <ListView
                   tracks={filteredTracks}
+                  openColumnsTrigger={customizeColumnsTrigger}
                   playbackMeta={playbackMeta}
                   currentTrack={currentTrack}
                   isPlaying={isPlaying}
