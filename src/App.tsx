@@ -4469,14 +4469,14 @@ function hashString(str: string): string {
     }
 
     if (allNewlyParsed.length > 0) {
-      let finalSortedLibrary: Track[] = [];
+      const internedNew = allNewlyParsed.map(t => internTrackStrings(t));
       setTracks(prev => {
         const map = new Map<string, Track>();
         const existingPaths = new Set<string>();
 
         // Index newly parsed tracks first
-        allNewlyParsed.forEach(t => {
-          map.set(t.id, internTrackStrings(t));
+        internedNew.forEach(t => {
+          map.set(t.id, t);
           if (t.filePath) {
             existingPaths.add(t.filePath.replace(/\\/g, '/').toLowerCase());
           }
@@ -4497,12 +4497,20 @@ function hashString(str: string): string {
 
         const merged = Array.from(map.values());
         merged.sort((a, b) => (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base', numeric: true }));
-        finalSortedLibrary = merged;
         return merged;
       });
 
-      if (finalSortedLibrary.length > 0) {
-        saveTracksMetadata(finalSortedLibrary).catch(() => {});
+      // Persist immediately outside React's async setTracks updater (React 19 batches updaters
+      // inside async functions, so reading a variable assigned inside setTracks would see []).
+      if (isTauri()) {
+        await upsertTracksMetadata(internedNew).catch(() => {});
+      } else {
+        const prevMap = new Map<string, Track>();
+        internedNew.forEach(t => prevMap.set(t.id, t));
+        mergedTracksRef.current.forEach(t => {
+          if (!prevMap.has(t.id)) prevMap.set(t.id, t);
+        });
+        saveTracksMetadata(Array.from(prevMap.values())).catch(() => {});
       }
 
       if (targetPlaylistId) {
@@ -4557,8 +4565,8 @@ function hashString(str: string): string {
         }
       }
 
-      // Once music is imported, play the top song (index 0 of sorted library) — skip for silent background CD imports
-      const topSong = finalSortedLibrary[0] || allNewlyParsed[0];
+      // Once music is imported, play the top song — skip for silent background CD imports
+      const topSong = internedNew[0];
       if (!silent && topSong && !currentTrack) {
         playTrack(topSong);
       }
@@ -4948,7 +4956,6 @@ function hashString(str: string): string {
     }
 
     // Merge into tracks state
-    let finalRefreshedLibrary: Track[] = [];
     setTracks(prev => {
       const map = new Map<string, Track>();
       prev.forEach(t => map.set(t.id, t));
@@ -4962,12 +4969,21 @@ function hashString(str: string): string {
       });
       const merged = Array.from(map.values());
       merged.sort((a, b) => (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base', numeric: true }));
-      finalRefreshedLibrary = merged;
       return merged;
     });
 
-    if (finalRefreshedLibrary.length > 0) {
-      saveTracksMetadata(finalRefreshedLibrary).catch(() => {});
+    // Persist immediately outside React's async setTracks updater so refreshed tracks survive restarts
+    const changedTracks = [...Array.from(updatedTrackMap.values()), ...newlyParsedList];
+    if (changedTracks.length > 0) {
+      if (isTauri()) {
+        await upsertTracksMetadata(changedTracks).catch(() => {});
+      } else {
+        const prevMap = new Map<string, Track>();
+        mergedTracksRef.current.forEach(t => prevMap.set(t.id, t));
+        updatedTrackMap.forEach((track, id) => prevMap.set(id, track));
+        newlyParsedList.forEach(t => prevMap.set(t.id, t));
+        saveTracksMetadata(Array.from(prevMap.values())).catch(() => {});
+      }
     }
 
     setIsImportingFiles(false);
