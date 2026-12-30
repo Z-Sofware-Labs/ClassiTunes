@@ -1860,6 +1860,7 @@ export interface CdRipPayload {
   format: 'WAV' | 'FLAC' | 'MP3' | 'AAC' | 'OGG';
   bitrateKbps: number;
   ejectAfter: boolean;
+  cdTotalTracks?: number;
   tracks: CdRipTrackInput[];
 }
 

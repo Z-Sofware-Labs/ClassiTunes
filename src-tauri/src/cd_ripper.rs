@@ -98,6 +98,7 @@ pub struct CdRipPayload {
     pub format: String, // "WAV" | "FLAC" | "MP3" | "AAC"
     pub bitrate_kbps: u32,
     pub eject_after: bool,
+    pub cd_total_tracks: Option<u32>,
     pub tracks: Vec<CdRipTrackInput>,
 }
 
@@ -2201,6 +2202,11 @@ fn rip_audio_cd_impl(app: &AppHandle, payload: CdRipPayload) -> Result<CdRipResu
     let _ = fs::create_dir_all(&stage_dir);
 
     let total_tracks = payload.tracks.len();
+    let disc_track_total = payload
+        .cd_total_tracks
+        .map(|n| n as i32)
+        .filter(|&n| n > 0)
+        .unwrap_or(total_tracks as i32);
     let mut ripped_files = Vec::new();
     let mut errors = Vec::new();
     let mut cancelled = false;
@@ -2354,7 +2360,7 @@ fn rip_audio_cd_impl(app: &AppHandle, payload: CdRipPayload) -> Result<CdRipResu
             genre: payload.genre.clone(),
             year: payload.year,
             track_number: Some(trk.track_number as i32),
-            track_total: Some(total_tracks as i32),
+            track_total: Some(disc_track_total.max(trk.track_number as i32)),
             disc_number: Some(1),
             disc_total: Some(1),
             composer: None,

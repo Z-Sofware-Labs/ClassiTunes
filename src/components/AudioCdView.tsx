@@ -971,6 +971,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
         format: ripFormat,
         bitrateKbps: ripBitrate,
         ejectAfter: Boolean(appSettings.cdRipEjectAfter),
+        cdTotalTracks: cdDrive.tracks.length,
         tracks: selected.map((r) => ({
           trackNumber: r.trackNumber,
           startSector: r.startSector,
