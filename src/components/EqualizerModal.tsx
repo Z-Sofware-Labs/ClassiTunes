@@ -4,22 +4,77 @@ import { platformInfo } from '../utils/platform';
 import { EqualizerBands, EQPreset } from '../types';
 import { EQ_PRESETS, audioEngine } from '../services/audioEngine';
 
+const LS_EQ_STATE = 'classitunes_eq_state';
+
+export interface SavedEqState {
+  isEnabled: boolean;
+  selectedPreset: EQPreset;
+  bands: EqualizerBands;
+}
+
+export function loadSavedEqState(): SavedEqState {
+  try {
+    const raw = localStorage.getItem(LS_EQ_STATE);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const preset: EQPreset =
+          typeof parsed.selectedPreset === 'string' && parsed.selectedPreset in EQ_PRESETS
+            ? (parsed.selectedPreset as EQPreset)
+            : 'Flat';
+        const base = EQ_PRESETS[preset] || EQ_PRESETS['Flat'];
+        const b = parsed.bands && typeof parsed.bands === 'object' ? parsed.bands : {};
+        const bands: EqualizerBands = {
+          b32: typeof b.b32 === 'number' ? b.b32 : base.b32,
+          b64: typeof b.b64 === 'number' ? b.b64 : base.b64,
+          b125: typeof b.b125 === 'number' ? b.b125 : base.b125,
+          b250: typeof b.b250 === 'number' ? b.b250 : base.b250,
+          b500: typeof b.b500 === 'number' ? b.b500 : base.b500,
+          b1k: typeof b.b1k === 'number' ? b.b1k : base.b1k,
+          b2k: typeof b.b2k === 'number' ? b.b2k : base.b2k,
+          b4k: typeof b.b4k === 'number' ? b.b4k : base.b4k,
+          b8k: typeof b.b8k === 'number' ? b.b8k : base.b8k,
+          b16k: typeof b.b16k === 'number' ? b.b16k : base.b16k,
+        };
+        return {
+          isEnabled: Boolean(parsed.isEnabled),
+          selectedPreset: preset,
+          bands,
+        };
+      }
+    }
+  } catch {}
+  return {
+    isEnabled: false,
+    selectedPreset: 'Flat',
+    bands: { ...EQ_PRESETS['Flat'] },
+  };
+}
+
+function saveEqState(state: SavedEqState): void {
+  try {
+    localStorage.setItem(LS_EQ_STATE, JSON.stringify(state));
+  } catch {}
+}
+
 interface EqualizerModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
 export const EqualizerModal: React.FC<EqualizerModalProps> = ({ isOpen, onClose }) => {
-  const [isEnabled, setIsEnabled] = useState(false);
-  const [selectedPreset, setSelectedPreset] = useState<EQPreset>('Flat');
-  const [bands, setBands] = useState<EqualizerBands>(EQ_PRESETS['Flat']);
+  const initialEq = loadSavedEqState();
+  const [isEnabled, setIsEnabled] = useState<boolean>(initialEq.isEnabled);
+  const [selectedPreset, setSelectedPreset] = useState<EQPreset>(initialEq.selectedPreset);
+  const [bands, setBands] = useState<EqualizerBands>(initialEq.bands);
 
   if (!isOpen) return null;
 
   const handlePresetChange = (preset: EQPreset) => {
     setSelectedPreset(preset);
-    const newBands = EQ_PRESETS[preset];
+    const newBands = { ...EQ_PRESETS[preset] };
     setBands(newBands);
+    saveEqState({ isEnabled, selectedPreset: preset, bands: newBands });
     if (isEnabled) {
       audioEngine.setEQPreset(newBands);
     }
@@ -28,6 +83,7 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({ isOpen, onClose 
   const handleBandChange = (freqKey: keyof EqualizerBands, value: number) => {
     const updated = { ...bands, [freqKey]: value };
     setBands(updated);
+    saveEqState({ isEnabled, selectedPreset, bands: updated });
     if (isEnabled) {
       audioEngine.setEQPreset(updated);
     }
@@ -36,6 +92,7 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({ isOpen, onClose 
   const handleToggleEnable = () => {
     const nextState = !isEnabled;
     setIsEnabled(nextState);
+    saveEqState({ isEnabled: nextState, selectedPreset, bands });
     if (nextState) {
       audioEngine.setEQPreset(bands);
     } else {

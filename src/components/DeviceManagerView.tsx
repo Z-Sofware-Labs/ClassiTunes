@@ -142,7 +142,7 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
     } catch (e) {}
     return [];
   });
-  const [namingTemplate, setNamingTemplate] = useState<string>('{Artist}/{Album}/{TrackNumber} - {Title}');
+  const [namingTemplate, setNamingTemplate] = useState<string>('{Title} - {Artist}');
   const [syncPlaylists, setSyncPlaylists] = useState<boolean>(true);
   const [autoSyncOnConnect, setAutoSyncOnConnect] = useState<boolean>(true);
 
@@ -465,7 +465,7 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
     const trackNum = sampleTrack.trackNumber ? String(sampleTrack.trackNumber).padStart(2, '0') : '01';
     const year = sampleTrack.year ? String(sampleTrack.year) : '2026';
 
-    const cleanTmpl = (namingTemplate || '{Artist}/{Album}/{TrackNumber} - {Title}')
+    const cleanTmpl = (namingTemplate || '{Title} - {Artist}')
       .replace(/\.?\{ext\}/gi, '');
 
     const rendered = cleanTmpl
@@ -1312,7 +1312,7 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
                     <span className="font-semibold text-gray-400 uppercase text-[10px] tracking-wider">Device Folder & Filename Template:</span>
                     <button
                       type="button"
-                      onClick={() => handleTemplateChange('{Artist}/{Album}/{TrackNumber} - {Title}')}
+                      onClick={() => handleTemplateChange('{Title} - {Artist}')}
                       className={`text-[11px] hover:underline ${isLight ? 'text-blue-600' : 'text-blue-400'}`}
                     >
                       Reset to Default
@@ -1324,7 +1324,7 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
                       type="text"
                       value={namingTemplate}
                       onChange={(e) => handleTemplateChange(e.target.value)}
-                      placeholder="{Artist}/{Album}/{TrackNumber} - {Title}"
+                      placeholder="{Title} - {Artist}"
                       className={`flex-1 px-3 py-1.5 text-xs font-mono rounded border focus:outline-none focus:ring-2 focus:ring-blue-500 ${
                         isLight ? 'bg-gray-50 border-gray-300 text-gray-900' : 'bg-[#181a1d] border-white/15 text-gray-100'
                       }`}
@@ -1357,6 +1357,11 @@ export const DeviceManagerView: React.FC<DeviceManagerViewProps> = ({
                     <span className="font-bold opacity-60">Preview:</span>
                     <span className="truncate">{previewPath}</span>
                   </div>
+
+                  <p className={`text-[11px] ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+                    Tip: Use <code className="font-mono font-semibold">/</code> to nest imported files into subfolders (e.g.{' '}
+                    <code className="font-mono">{'{Artist}/{Album}/{TrackNumber} - {Title}'}</code>).
+                  </p>
                 </div>
               </div>
             </div>

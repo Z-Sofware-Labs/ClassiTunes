@@ -1192,7 +1192,7 @@ export default function App() {
     });
 
     // Load device's configured naming template from localStorage
-    const savedTemplate = localStorage.getItem(`classitunes_device_template_${dev.mountPoint}`) || '{Artist}/{Album}/{TrackNumber} - {Title}';
+    const savedTemplate = localStorage.getItem(`classitunes_device_template_${dev.mountPoint}`) || '{Title} - {Artist}';
 
     // Read transcoding preferences from active settings
     let transcodeEnabled = Boolean(appSettings.transcodeOnSync);
@@ -1508,7 +1508,7 @@ export default function App() {
                     deviceName: dev.name,
                     isComplete: false,
                   });
-                  const savedTemplate = localStorage.getItem(`classitunes_device_template_${dev.mountPoint}`) || '{Artist}/{Album}/{TrackNumber} - {Title}';
+                  const savedTemplate = localStorage.getItem(`classitunes_device_template_${dev.mountPoint}`) || '{Title} - {Artist}';
                   let transcodeEnabled = false;
                   let transcodeFormat = 'MP3';
                   let transcodeBitrate = 256;
@@ -2252,6 +2252,19 @@ export default function App() {
   useEffect(() => {
     audioEngine.setNormalizationEnabled(appSettings.audioNormalization);
   }, [appSettings.audioNormalization]);
+
+  // Restore persisted 10-band Equalizer state on startup
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('classitunes_eq_state');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.isEnabled && parsed.bands) {
+          audioEngine.setEQPreset(parsed.bands);
+        }
+      }
+    } catch {}
+  }, []);
 
   useEffect(() => {
     audioEngine.setAudioGain(Boolean(appSettings.audioGainEnabled), appSettings.audioGainDb ?? 3);

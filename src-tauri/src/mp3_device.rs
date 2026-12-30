@@ -1056,12 +1056,56 @@ fn delete_mtp_device_file(file_path: &str) -> Result<bool, String> {
         return Err(format!("Invalid MTP file path: {file_path}"));
     };
 
-    // 1. Try silent IShellItem deletion via IFileOperation COM
+    // 1. Delete file AND prune empty parent folders silently via native COM IFileOperation
+    // (FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) — never invoking Shell.Application
+    // `InvokeVerb('delete')`, which pops up Windows' interactive "Confirm Folder Delete" dialog.
     if let Ok((_, Some(file_item))) = find_mtp_shell_items_native(&dev_name, &storage_name, &rel_path) {
-        let _ = delete_mtp_shell_item_silently(&file_item);
+        if delete_mtp_shell_item_silently(&file_item).is_ok() {
+            // Silently prune any now-empty parent directories on the MTP device
+            let parts: Vec<&str> = rel_path
+                .split(['\\', '/'])
+                .filter(|s| !s.is_empty())
+                .collect();
+            if parts.len() > 1 {
+                for depth in (1..parts.len()).rev() {
+                    let folder_name = parts[depth - 1];
+                    if folder_name.eq_ignore_ascii_case("Music")
+                        || folder_name.eq_ignore_ascii_case("Audio")
+                        || folder_name.eq_ignore_ascii_case("MP3")
+                        || folder_name.eq_ignore_ascii_case("iPod_Control")
+                    {
+                        break;
+                    }
+                    let parent_rel = parts[..depth].join("\\");
+                    let Ok((folder_item, _)) =
+                        find_mtp_shell_items_native(&dev_name, &storage_name, &format!("{parent_rel}\\__probe__"))
+                    else {
+                        break;
+                    };
+                    let is_empty = unsafe {
+                        use windows::Win32::UI::Shell::{BHID_EnumItems, IEnumShellItems, IShellItem};
+                        if let Ok(enum_items) = folder_item.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) {
+                            let mut probe: [Option<IShellItem>; 1] = [None];
+                            let mut fetched = 0u32;
+                            !(enum_items.Next(&mut probe, Some(&mut fetched)).is_ok() && fetched > 0 && probe[0].is_some())
+                        } else {
+                            false
+                        }
+                    };
+                    if is_empty {
+                        if delete_mtp_shell_item_silently(&folder_item).is_err() {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            return Ok(true);
+        }
     }
 
-    // 2. PowerShell Shell.Application fallback if IFileOperation didn't delete the physical item
+    // 2. Fallback only if native IFileOperation couldn't locate the item
     let ps_delete_script = r#"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -1098,40 +1142,6 @@ $target = $curr.Items() | Where-Object {
 
 if ($target) {
   $target.InvokeVerb('delete')
-}
-
-# Clean up empty parent directories left behind
-# Traverse backwards up the directory path and delete empty folders
-# Stop at the root storage or protected top-level directories
-$chain = @()
-$walk = $s.GetFolder
-for ($i = 0; $i -lt ($parts.Length - 1); $i++) {
-  $seg = $parts[$i]
-  $found = $walk.Items() | Where-Object { $_.IsFolder -and $_.Name -ieq $seg } | Select-Object -First 1
-  if ($found) {
-    $chain += $found
-    $walk = $found.GetFolder
-  } else {
-    break
-  }
-}
-
-for ($i = $chain.Length - 1; $i -ge 0; $i--) {
-  $fItem = $chain[$i]
-  $fFolder = $fItem.GetFolder
-  $fName = $fItem.Name
-  if ($fName -ieq 'Music' -or $fName -ieq 'Audio' -or $fName -ieq 'MP3' -or $fName -ieq 'iPod_Control') {
-    break
-  }
-  if (@($fFolder.Items()).Count -eq 0) {
-    try {
-      $fItem.InvokeVerb('delete')
-    } catch {
-      break
-    }
-  } else {
-    break
-  }
 }
 exit 0
 "#;
@@ -1477,7 +1487,7 @@ fn sync_tracks_to_mtp_device(
     let naming_tmpl = payload
         .naming_template
         .as_deref()
-        .unwrap_or("{Artist}/{Album}/{TrackNumber} - {Title}.{ext}");
+        .unwrap_or("{Title} - {Artist}.{ext}");
     let should_transcode = payload.transcode_enabled.unwrap_or(false);
     let scale_artwork_500 = payload.scale_artwork_500.unwrap_or(true);
     let mirror_sync = payload.mirror_sync.unwrap_or(false);
@@ -2197,7 +2207,7 @@ pub fn render_naming_template(
     track: &SyncTrackItem,
     ext: &str,
 ) -> PathBuf {
-    let default_template = "{Artist}/{Album}/{TrackNumber} - {Title}";
+    let default_template = "{Title} - {Artist}";
     let tmpl = if template.trim().is_empty() {
         default_template
     } else {
@@ -3881,7 +3891,7 @@ pub fn sync_tracks_to_device_impl(
     let naming_tmpl = payload
         .naming_template
         .as_deref()
-        .unwrap_or("{Artist}/{Album}/{TrackNumber} - {Title}.{ext}");
+        .unwrap_or("{Title} - {Artist}.{ext}");
 
     let should_transcode = payload.transcode_enabled.unwrap_or(false);
     let scale_artwork_500 = payload.scale_artwork_500.unwrap_or(true);
