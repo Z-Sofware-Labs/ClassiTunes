@@ -778,8 +778,15 @@ export default function App() {
       );
       const { convertFileSrc } = await import('@tauri-apps/api/core');
       const audioUrl = convertFileSrc(wavPath);
+      const resolvedCdCover = meta.coverUrl
+        ? (resolveNativeCoverUrlSync(meta.coverUrl) || meta.coverUrl)
+        : undefined;
+      const cdTrackId = `cd-${drive.discId}-${target.trackNumber}`;
+      if (resolvedCdCover) {
+        setCachedArtwork(cdTrackId, resolvedCdCover);
+      }
       const cdTrack: Track = {
-        id: `cd-${drive.discId}-${target.trackNumber}`,
+        id: cdTrackId,
         title: meta.title,
         artist: meta.artist,
         album: meta.album,
@@ -790,7 +797,7 @@ export default function App() {
         trackTotal: allTracksMeta.length,
         rating: 0,
         playCount: 0,
-        coverUrl: meta.coverUrl,
+        coverUrl: resolvedCdCover,
         audioUrl,
         format: 'CD-DA',
         sampleRate: 44100,
@@ -5689,6 +5696,7 @@ function hashString(str: string): string {
                 }}
                 onUpdateCdCover={(discId, nextCoverUrl) => {
                   const resolved = resolveNativeCoverUrlSync(nextCoverUrl) || nextCoverUrl;
+                  clearCachedArtwork();
                   setCurrentTrack(prev =>
                     prev && prev.id.startsWith(`cd-${discId}-`)
                       ? { ...prev, coverUrl: resolved }
