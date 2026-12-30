@@ -369,21 +369,22 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
     text: string;
   } | null>(null);
 
-  // Ripping state (hydrated from App-level activeRipSession so switching views never loses progress!)
-  const isThisDiscRipping = Boolean(
-    activeRipSession?.isRipping &&
-    (!activeRipSession.discId || activeRipSession.discId === cdDrive.discId)
+  // Ripping state (hydrated from App-level activeRipSession, strictly scoped to this discId
+  // so swapping to a different CD never carries over completed/progress status from the previous disc)
+  const isSameRipSessionDisc = Boolean(
+    activeRipSession?.discId && activeRipSession.discId === cdDrive.discId
   );
+  const isThisDiscRipping = Boolean(activeRipSession?.isRipping && isSameRipSessionDisc);
   const [localIsRipping, setLocalIsRipping] = useState(false);
   const isRipping = localIsRipping || isThisDiscRipping;
-  const ripProgress = activeRipSession?.progress ?? null;
+  const ripProgress = isSameRipSessionDisc ? (activeRipSession?.progress ?? null) : null;
   const completedTracks = useMemo(
-    () => new Set<number>(activeRipSession?.completedTracks ?? []),
-    [activeRipSession?.completedTracks]
+    () => new Set<number>(isSameRipSessionDisc ? (activeRipSession?.completedTracks ?? []) : []),
+    [isSameRipSessionDisc, activeRipSession?.completedTracks]
   );
   const activeRipTrackSet = useMemo(
-    () => new Set<number>(activeRipSession?.rippingTrackNumbers ?? []),
-    [activeRipSession?.rippingTrackNumbers]
+    () => new Set<number>(isSameRipSessionDisc ? (activeRipSession?.rippingTrackNumbers ?? []) : []),
+    [isSameRipSessionDisc, activeRipSession?.rippingTrackNumbers]
   );
   const [ripMessage, setRipMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
