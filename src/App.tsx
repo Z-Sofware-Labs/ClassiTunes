@@ -399,6 +399,7 @@ export default function App() {
   const [loadingCdTrackNumber, setLoadingCdTrackNumber] = useState<number | null>(null);
   const [cdLookupTrigger, setCdLookupTrigger] = useState<number>(0);
   const [cdInfoTrigger, setCdInfoTrigger] = useState<number>(0);
+  const [cdPlayFirstTrigger, setCdPlayFirstTrigger] = useState<number>(0);
   const [customizeColumnsTrigger, setCustomizeColumnsTrigger] = useState<number>(0);
   const [cdRipSession, setCdRipSession] = useState<{
     isRipping: boolean;
@@ -2446,6 +2447,20 @@ export default function App() {
 
   const togglePlay = () => {
     if (!currentTrack) {
+      if (selectedAudioCd && selectedAudioCd.tracks.length > 0) {
+        setCdPlayFirstTrigger(n => n + 1);
+        return;
+      }
+      if (selectedDevice) {
+        if (selectedDeviceTracks.length > 0) {
+          playTrack(selectedDeviceTracks[0], selectedDeviceTracks);
+        }
+        return;
+      }
+      if (filteredTracks.length > 0) {
+        playTrack(filteredTracks[0], filteredTracks);
+        return;
+      }
       if (tracks.length > 0) {
         playTrack(tracks[0]);
       }
@@ -5662,6 +5677,7 @@ function hashString(str: string): string {
                 loadingTrackNumber={loadingCdTrackNumber}
                 lookupTrigger={cdLookupTrigger}
                 infoTrigger={cdInfoTrigger}
+                playFirstTrigger={cdPlayFirstTrigger}
                 openColumnsTrigger={customizeColumnsTrigger}
                 activeRipSession={cdRipSession}
                 onRipSessionStart={(discId, trackNumbers) => {
