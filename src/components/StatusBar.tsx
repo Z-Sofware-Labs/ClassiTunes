@@ -89,12 +89,12 @@ const StatusBarComponent: React.FC<StatusBarProps> = ({
   }, [tracks]);
 
   return (
-    <footer className={`relative select-none border-t px-3 py-1 text-[11px] font-sans flex items-center justify-between z-20 shrink-0 transition-colors duration-200 ${isLight
+    <footer className={`relative select-none border-t px-3 py-1 text-[11px] font-sans grid grid-cols-[1fr_auto_1fr] items-center gap-2 z-20 shrink-0 transition-colors duration-200 ${isLight
         ? 'bg-[#e2e8f0] border-[#cbd5e1] text-gray-700'
         : 'bg-[#161616] border-black text-gray-400'
       }`}>
       {/* Left: Active Album Thumbnail */}
-      <div className="flex items-center gap-2 min-w-[180px]">
+      <div className="flex items-center gap-2 min-w-0">
         {currentTrack ? (
           <div className="relative group">
             <img
@@ -130,13 +130,13 @@ const StatusBarComponent: React.FC<StatusBarProps> = ({
         </span>
       </div>
 
-      {/* Center Summary */}
-      <div className={`font-mono text-[11px] font-semibold text-center ${isLight ? 'text-gray-800' : 'text-gray-300'}`}>
+      {/* Center Summary (true dead-center relative to window width) */}
+      <div className={`font-mono text-[11px] font-semibold text-center whitespace-nowrap ${isLight ? 'text-gray-800' : 'text-gray-300'}`}>
         {totalCount} {totalCount === 1 ? 'item' : 'items'}, {totalMinutes} minutes, {totalMB} MB
       </div>
 
       {/* Right Quick Toggles */}
-      <div className="flex items-center gap-1.5 min-w-[180px] justify-end relative">
+      <div className="flex items-center gap-1.5 min-w-0 justify-end relative">
         {!hideMenuBarButtons && (
           <>
             {/* Export Playlist CSV Button */}
