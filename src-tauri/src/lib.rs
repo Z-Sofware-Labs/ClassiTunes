@@ -3463,6 +3463,7 @@ pub fn run() {
             db::db_delete_tracks,
             db::db_clear_all,
             audio_engine::native_audio_play,
+            audio_engine::native_audio_play_cd_track,
             audio_engine::native_audio_crossfade,
             audio_engine::native_audio_pause,
             audio_engine::native_audio_resume,

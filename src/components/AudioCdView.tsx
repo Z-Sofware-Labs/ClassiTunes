@@ -868,10 +868,6 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
         coverUrl: rel.coverUrl || '',
       });
       setItunesResults([]);
-      setRipMessage({
-        type: 'success',
-        text: `Applied "${rel.title}" (${rel.tracks.length} tracks) from Apple iTunes.`,
-      });
       setIsCdInfoModalOpen(false);
     } catch (e: any) {
       setItunesSearchError(typeof e === 'string' ? e : e?.message || 'Failed to fetch album tracks.');
@@ -1035,7 +1031,6 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
         } else {
           setCoverUrl(cachedPath);
           onUpdateCdCover?.(cdDrive.discId, cachedPath);
-          setRipMessage({ type: 'info', text: 'Album cover saved.' });
         }
       }
     };
@@ -1089,13 +1084,14 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
         } else {
           setCoverUrl(cachedPath);
           onUpdateCdCover?.(cdDrive.discId, cachedPath);
-          setRipMessage({ type: 'success', text: 'Album cover pasted and saved.' });
         }
-      } else {
-        setRipMessage({ type: 'error', text: 'No image found in clipboard.' });
+      } else if (isCdInfoModalOpen) {
+        setModalLookupStatus({ type: 'error', text: 'No image found in clipboard.' });
       }
     } catch {
-      setRipMessage({ type: 'error', text: 'Could not read image from clipboard.' });
+      if (isCdInfoModalOpen) {
+        setModalLookupStatus({ type: 'error', text: 'Could not read image from clipboard.' });
+      }
     }
   }, [cdDrive.discId, isCdInfoModalOpen, onUpdateCdCover]);
 

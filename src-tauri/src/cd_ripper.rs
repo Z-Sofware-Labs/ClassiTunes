@@ -667,6 +667,65 @@ mod platform_cd {
         }
         Ok(ok)
     }
+
+    /// Real-time CDDA sector reader for direct streaming playback without temporary WAV files.
+    pub struct CddaStreamReader {
+        handle: HANDLE,
+    }
+    // SAFETY: Win32 HANDLE is owned exclusively by a single background reader thread and closed on Drop.
+    unsafe impl Send for CddaStreamReader {}
+
+    impl CddaStreamReader {
+        pub fn open(drive_path: &str) -> Result<Self, String> {
+            let handle = open_cd_handle(drive_path)?;
+            Ok(Self { handle })
+        }
+
+        /// Reads `count` raw CDDA sectors starting at `start_lba` into `out_buf`
+        /// (which must be at least `count * CDDA_SECTOR_BYTES` bytes).
+        pub fn read_sectors(&mut self, start_lba: u32, count: u32, out_buf: &mut [u8]) -> Result<usize, String> {
+            let expected_bytes = (count as usize) * CDDA_SECTOR_BYTES;
+            if out_buf.len() < expected_bytes {
+                return Err("CDDA buffer too small".to_string());
+            }
+            for _attempt in 0..2 {
+                let info = RawReadInfo {
+                    disk_offset: (start_lba as i64) * 2048,
+                    sector_count: count,
+                    track_mode: 2, // CDDA
+                };
+                let mut bytes_ret = 0u32;
+                let ok = unsafe {
+                    DeviceIoControl(
+                        self.handle,
+                        IOCTL_CDROM_RAW_READ,
+                        Some(&info as *const _ as *const _),
+                        std::mem::size_of::<RawReadInfo>() as u32,
+                        Some(out_buf.as_mut_ptr() as *mut _),
+                        expected_bytes as u32,
+                        Some(&mut bytes_ret),
+                        None,
+                    )
+                    .is_ok()
+                };
+                if ok && bytes_ret as usize >= expected_bytes {
+                    return Ok(expected_bytes);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // Fast silence-pad on unrecoverable scratched chunk so real-time playback never stalls
+            out_buf[..expected_bytes].fill(0);
+            Ok(expected_bytes)
+        }
+    }
+
+    impl Drop for CddaStreamReader {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -763,6 +822,16 @@ mod platform_cd {
         on_progress(100);
         let _ = dest_wav;
         Err("macOS rips directly from track aiff_path".to_string())
+    }
+
+    pub struct CddaStreamReader;
+    impl CddaStreamReader {
+        pub fn open(_drive_path: &str) -> Result<Self, String> {
+            Err("macOS streams Audio CDs directly via track aiff_path".to_string())
+        }
+        pub fn read_sectors(&mut self, _start_lba: u32, _count: u32, _out_buf: &mut [u8]) -> Result<usize, String> {
+            Err("macOS streams Audio CDs directly via track aiff_path".to_string())
+        }
     }
 
     pub fn eject_cd(drive_path: &str) -> Result<bool, String> {
@@ -988,6 +1057,33 @@ mod platform_cd {
         let ok = unsafe { ioctl(dev.as_raw_fd(), CDROMEJECT, 0) } == 0;
         Ok(ok)
     }
+
+    pub struct CddaStreamReader {
+        dev: File,
+    }
+    impl CddaStreamReader {
+        pub fn open(drive_path: &str) -> Result<Self, String> {
+            let dev = File::open(drive_path).map_err(|e| format!("Failed to open {drive_path}: {e}"))?;
+            Ok(Self { dev })
+        }
+        pub fn read_sectors(&mut self, start_lba: u32, count: u32, out_buf: &mut [u8]) -> Result<usize, String> {
+            let expected_bytes = (count as usize) * CDDA_SECTOR_BYTES;
+            if out_buf.len() < expected_bytes {
+                return Err("CDDA buffer too small".to_string());
+            }
+            let mut ra = CdromReadAudio {
+                addr_lba: start_lba as i32,
+                addr_format: CDROM_LBA,
+                nframes: count as i32,
+                buf: out_buf.as_mut_ptr(),
+            };
+            let ok = unsafe { ioctl(self.dev.as_raw_fd(), CDROMREADAUDIO, &mut ra) } == 0;
+            if !ok {
+                out_buf[..expected_bytes].fill(0);
+            }
+            Ok(expected_bytes)
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -1010,6 +1106,26 @@ mod platform_cd {
     }
     pub fn eject_cd(_: &str) -> Result<bool, String> {
         Ok(false)
+    }
+    pub struct CddaStreamReader;
+    impl CddaStreamReader {
+        pub fn open(_drive_path: &str) -> Result<Self, String> {
+            Err("Audio CD playback is not supported on this platform".to_string())
+        }
+        pub fn read_sectors(&mut self, _start_lba: u32, _count: u32, _out_buf: &mut [u8]) -> Result<usize, String> {
+            Err("Audio CD playback is not supported on this platform".to_string())
+        }
+    }
+}
+
+pub use platform_cd::CddaStreamReader;
+pub const CDDA_SECTOR_BYTES_PUB: usize = CDDA_SECTOR_BYTES;
+
+/// Best-effort cleanup of legacy whole-track temp WAV files from older versions.
+pub fn cleanup_legacy_cd_play_cache() {
+    let cache_dir = std::env::temp_dir().join("classitunes_cd_play_cache");
+    if cache_dir.exists() {
+        let _ = fs::remove_dir_all(&cache_dir);
     }
 }
 

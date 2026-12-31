@@ -640,6 +640,153 @@ impl DeckDecoder {
         })
     }
 
+    /// Streams raw 44.1 kHz 16-bit stereo CDDA sectors directly from an optical drive
+    /// in real time (no temporary WAV rip required). Starts playing after ~1s prefill.
+    fn open_cdda(drive_path: &str, start_sector: u32, end_sector: u32) -> Result<Self, String> {
+        if end_sector <= start_sector {
+            return Err("Invalid Audio CD track sector range".to_string());
+        }
+        let mut reader = crate::cd_ripper::CddaStreamReader::open(drive_path)?;
+        let sample_rate: u32 = 44100;
+        let total_sectors = end_sector - start_sector;
+        let duration_secs = (total_sectors as f64) / 75.0;
+
+        const CHUNK_SECTORS: u32 = 20; // ~267ms of stereo CDDA per IOCTL
+        const SECTOR_BYTES: usize = crate::cd_ripper::CDDA_SECTOR_BYTES_PUB;
+        let mut raw_buf = vec![0u8; (CHUNK_SECTORS as usize) * SECTOR_BYTES];
+        let mut cur_sector = start_sector;
+
+        fn push_cdda_pcm(raw: &[u8], out: &mut Vec<(f32, f32)>) {
+            for frame in raw.chunks_exact(4) {
+                let l = i16::from_le_bytes([frame[0], frame[1]]) as f32 / 32768.0;
+                let r = i16::from_le_bytes([frame[2], frame[3]]) as f32 / 32768.0;
+                out.push((l, r));
+            }
+        }
+
+        // Pre-read ~1.0 second (75 sectors) so playback begins within < 0.5s
+        let mut initial_batch: Vec<(f32, f32)> = Vec::with_capacity(PCM_INITIAL_PREFILL + 12_000);
+        let prefill_end = end_sector.min(start_sector.saturating_add(75));
+        while cur_sector < prefill_end {
+            let count = (prefill_end - cur_sector).min(CHUNK_SECTORS);
+            let bytes = reader.read_sectors(cur_sector, count, &mut raw_buf)?;
+            push_cdda_pcm(&raw_buf[..bytes], &mut initial_batch);
+            cur_sector += count;
+        }
+        let initial_eof = cur_sector >= end_sector;
+
+        let mut initial_fifo = VecDeque::with_capacity(PCM_RING_CAPACITY + 12_000);
+        initial_fifo.extend(initial_batch.drain(..));
+
+        let ring = Arc::new((
+            Mutex::new(PcmRing {
+                fifo: initial_fifo,
+                sample_rate,
+                eof: initial_eof,
+                shutdown: false,
+                pending_seek: None,
+            }),
+            Condvar::new(),
+        ));
+
+        let ring_bg = ring.clone();
+        let decoder_thread = std::thread::Builder::new()
+            .name("classitunes-cdda-reader".to_string())
+            .spawn(move || {
+                let mut local_eof = initial_eof;
+                let mut batch: Vec<(f32, f32)> = Vec::with_capacity(12_000);
+                let (lock, cvar) = &*ring_bg;
+
+                loop {
+                    let seek_req = {
+                        let Ok(mut guard) = lock.lock() else {
+                            break;
+                        };
+                        if guard.shutdown {
+                            break;
+                        }
+                        if let Some(target_secs) = guard.pending_seek.take() {
+                            guard.fifo.clear();
+                            guard.eof = false;
+                            Some(target_secs)
+                        } else if local_eof || guard.fifo.len() >= PCM_RING_CAPACITY {
+                            let _ = cvar.wait_timeout(guard, std::time::Duration::from_millis(40));
+                            continue;
+                        } else {
+                            None
+                        }
+                    };
+
+                    if let Some(target_secs) = seek_req {
+                        let offset_sectors = ((target_secs.clamp(0.0, duration_secs) * 75.0).round() as u32)
+                            .min(total_sectors);
+                        cur_sector = start_sector.saturating_add(offset_sectors);
+                        local_eof = cur_sector >= end_sector;
+                        if local_eof {
+                            if let Ok(mut guard) = lock.lock() {
+                                if !guard.shutdown && guard.pending_seek.is_none() {
+                                    guard.eof = true;
+                                }
+                            }
+                            continue;
+                        }
+                    }
+
+                    if cur_sector >= end_sector {
+                        local_eof = true;
+                        if let Ok(mut guard) = lock.lock() {
+                            if !guard.shutdown && guard.pending_seek.is_none() {
+                                guard.eof = true;
+                            }
+                        }
+                        continue;
+                    }
+
+                    let count = (end_sector - cur_sector).min(CHUNK_SECTORS);
+                    batch.clear();
+                    match reader.read_sectors(cur_sector, count, &mut raw_buf) {
+                        Ok(bytes) => {
+                            push_cdda_pcm(&raw_buf[..bytes], &mut batch);
+                            cur_sector += count;
+                            local_eof = cur_sector >= end_sector;
+                        }
+                        Err(_) => {
+                            local_eof = true;
+                        }
+                    }
+
+                    if let Ok(mut guard) = lock.lock() {
+                        if guard.shutdown {
+                            break;
+                        }
+                        if guard.pending_seek.is_some() {
+                            batch.clear();
+                            continue;
+                        }
+                        guard.fifo.extend(batch.drain(..));
+                        guard.eof = local_eof;
+                    } else {
+                        break;
+                    }
+                }
+            })
+            .ok();
+
+        Ok(Self {
+            ring,
+            decoder_thread,
+            local_buf: VecDeque::with_capacity(LOCAL_PULL_CHUNK * 2),
+            sample_rate,
+            duration_secs,
+            current_time_secs: 0.0,
+            prev_src_sample: None,
+            curr_src_sample: None,
+            resample_pos: 0.0,
+            eof: false,
+            normalization_gain: 1.0,
+        })
+    }
+
     fn seek(&mut self, seconds: f64) {
         let clamped = if self.duration_secs > 0.0 {
             seconds.clamp(0.0, self.duration_secs)
@@ -1179,8 +1326,12 @@ pub struct EqBandsPayload {
     pub b16k: f32,
 }
 
+static CD_PLAY_GEN: AtomicU64 = AtomicU64::new(0);
+static LEGACY_CD_CACHE_CLEANED: AtomicBool = AtomicBool::new(false);
+
 #[tauri::command]
 pub fn native_audio_play(file_path: String, replay_gain_db: Option<f64>) -> Result<NativeAudioState, String> {
+    CD_PLAY_GEN.fetch_add(1, Ordering::SeqCst);
     let state_arc = get_engine_state()?;
     let norm_enabled = {
         let guard = state_arc.lock().map_err(|_| "Mutex poisoned")?;
@@ -1210,6 +1361,86 @@ pub fn native_audio_play(file_path: String, replay_gain_db: Option<f64>) -> Resu
         paused: false,
         ended: false,
     })
+}
+
+/// Streams an Audio CD track directly in real time (CDDA sectors on Windows/Linux, native .aiff on macOS).
+/// Joins any previous CD reader thread first so two threads never contend on the optical drive.
+#[tauri::command]
+pub async fn native_audio_play_cd_track(
+    drive_path: String,
+    start_sector: u32,
+    end_sector: u32,
+    aiff_path: Option<String>,
+) -> Result<NativeAudioState, String> {
+    let my_gen = CD_PLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+
+    if !LEGACY_CD_CACHE_CLEANED.swap(true, Ordering::Relaxed) {
+        std::thread::spawn(crate::cd_ripper::cleanup_legacy_cd_play_cache);
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let state_arc = get_engine_state()?;
+
+        // Stop and join any active deck BEFORE opening the optical drive so a prior CD track's
+        // reader thread releases its OS handle cleanly and never thrashes the laser.
+        let (old_deck, old_xf, norm_enabled) = {
+            let mut guard = state_arc.lock().map_err(|_| "Mutex poisoned")?;
+            let prev_xf = guard.crossfade.take();
+            let prev_deck = guard.active_deck.take();
+            guard.paused = true;
+            guard.ended_flag = false;
+            ATOMIC_ENDED.store(false, Ordering::Release);
+            (prev_deck, prev_xf, guard.normalization_enabled)
+        };
+        if let Some(d) = old_deck {
+            d.shutdown_and_join();
+        }
+        if let Some(xf) = old_xf {
+            xf.outgoing_deck.shutdown_and_join();
+        }
+
+        if CD_PLAY_GEN.load(Ordering::SeqCst) != my_gen {
+            return Err("CD playback superseded by newer request".to_string());
+        }
+
+        let deck = if let Some(ref aiff) = aiff_path {
+            if Path::new(aiff).exists() {
+                DeckDecoder::open(aiff, None, norm_enabled)?
+            } else {
+                DeckDecoder::open_cdda(&drive_path, start_sector, end_sector)?
+            }
+        } else {
+            DeckDecoder::open_cdda(&drive_path, start_sector, end_sector)?
+        };
+
+        if CD_PLAY_GEN.load(Ordering::SeqCst) != my_gen {
+            deck.shutdown_and_join();
+            return Err("CD playback superseded by newer request".to_string());
+        }
+
+        let duration = deck.duration_secs;
+        let (prev_deck2, prev_xf2) = {
+            let mut guard = state_arc.lock().map_err(|_| "Mutex poisoned")?;
+            let prev_xf = guard.crossfade.take();
+            let prev_deck = guard.active_deck.replace(deck);
+            guard.paused = false;
+            guard.ended_flag = false;
+            ATOMIC_ENDED.store(false, Ordering::Release);
+            publish_atomic_state(0.0, duration, false, false);
+            (prev_deck, prev_xf)
+        };
+        drop(prev_deck2);
+        drop(prev_xf2);
+
+        Ok(NativeAudioState {
+            current_time: 0.0,
+            duration,
+            paused: false,
+            ended: false,
+        })
+    })
+    .await
+    .map_err(|e| format!("CD playback task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1276,6 +1507,7 @@ pub fn native_audio_resume() -> Result<(), String> {
 
 #[tauri::command]
 pub fn native_audio_stop() -> Result<(), String> {
+    CD_PLAY_GEN.fetch_add(1, Ordering::SeqCst);
     let (old_deck, old_xf) = if let Some(state_arc) = ENGINE_STATE.get() {
         if let Ok(mut guard) = state_arc.lock() {
             guard.paused = true;

@@ -682,6 +682,36 @@ export class AudioEngine {
     );
   }
 
+  public async playCdTrack(
+    drivePath: string,
+    startSector: number,
+    endSector: number,
+    aiffPath?: string | null
+  ): Promise<void> {
+    const playGen = ++this.playGeneration;
+    if (!this.isTauriEnv()) {
+      throw new Error('Audio CD playback is only available in the desktop app.');
+    }
+    this.decks.forEach(d => d?.audio.pause());
+    const { invoke } = await import('@tauri-apps/api/core');
+    if (playGen !== this.playGeneration) return;
+    const state = await invoke<NativePlaybackState>('native_audio_play_cd_track', {
+      drivePath,
+      startSector,
+      endSector,
+      aiffPath: aiffPath ?? null,
+    });
+    if (playGen !== this.playGeneration) return;
+    if (this.currentPlaybackRate !== 1.0) {
+      invoke('native_audio_set_playback_rate', { rate: this.currentPlaybackRate }).catch(() => {});
+    }
+    this.usingNativeBackend = true;
+    this.nativeState = state;
+    this.loadedMetadataCallbacks.forEach(cb => cb());
+    this.timeUpdateCallbacks.forEach(cb => cb());
+    this.startNativePolling();
+  }
+
   public async playTrack(url: string, replayGainDb?: number, filePathHint?: string, trackInfo?: { sizeBytes?: number }): Promise<void> {
     const playGen = ++this.playGeneration;
     const fsPath = filePathHint || this.extractFsPathFromUrl(url);

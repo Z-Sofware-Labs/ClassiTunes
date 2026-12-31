@@ -732,8 +732,27 @@ export default function App() {
   };
 
   const handleEjectAudioCd = async (drivePath: string) => {
+    const ejectedCd = audioCds.find(c => c.drivePath === drivePath) || (selectedAudioCd?.drivePath === drivePath ? selectedAudioCd : null);
     setSelectedAudioCd(prev => (prev && prev.drivePath === drivePath ? null : prev));
     setAudioCds(prev => prev.filter(c => c.drivePath !== drivePath));
+    if (ejectedCd) {
+      if (currentTrack?.id.startsWith(`cd-${ejectedCd.discId}-`)) {
+        setCurrentTrack(null);
+        setIsPlaying(false);
+        audioEngine.stop();
+        if (isTauri()) {
+          try {
+            const { invoke } = await import('@tauri-apps/api/core');
+            await invoke('native_audio_stop');
+          } catch {}
+        }
+      }
+      setCdRipSession(prev =>
+        prev.discId === ejectedCd.discId
+          ? { isRipping: false, discId: null, progress: null, completedTracks: [], rippingTrackNumbers: [] }
+          : prev
+      );
+    }
     try {
       await ejectAudioCd(drivePath);
     } catch (e) {
@@ -820,17 +839,6 @@ export default function App() {
       };
     });
     try {
-      const wavPath = await prepareCdTrackForPlayback(
-        drive.drivePath,
-        drive.discId,
-        target.trackNumber,
-        target.startSector,
-        target.endSector,
-        target.aiffPath ?? null
-      );
-      if (cdPlayRequestIdRef.current !== reqId) return;
-      const { convertFileSrc } = await import('@tauri-apps/api/core');
-      const audioUrl = convertFileSrc(wavPath);
       const resolvedCdCover = meta.coverUrl
         ? (resolveNativeCoverUrlSync(meta.coverUrl) || meta.coverUrl)
         : undefined;
@@ -859,22 +867,38 @@ export default function App() {
           rating: 0,
           playCount: 0,
           coverUrl: tCover,
-          audioUrl: isTarget ? audioUrl : '',
+          audioUrl: '',
           format: 'CD-DA',
           sampleRate: 44100,
           bitrate: 1411,
           dateAdded: nowIso,
-          filePath: isTarget ? wavPath : undefined,
+          filePath: undefined,
         };
       });
       const cdTrack = cdQueue.find((t) => t.id === cdTrackId) || cdQueue[0];
+
+      // Stream CDDA sectors directly in real time (< 0.5s startup, no temp WAV rip)
+      await audioEngine.playCdTrack(
+        drive.drivePath,
+        target.startSector,
+        target.endSector,
+        target.aiffPath ?? null
+      );
+      if (cdPlayRequestIdRef.current !== reqId) return;
+
       if (setLcdBuffering) {
         setDeviceSyncProgress((prev) =>
           prev && prev.title.startsWith('Reading CD Track') ? null : prev
         );
       }
-      playTrack(cdTrack, cdQueue);
+      setActiveQueue(cdQueue);
+      setAlbumPlayQueue(cdQueue);
+      setCurrentTrack(cdTrack);
+      setIsPlaying(true);
     } catch (err) {
+      const msg = String(err);
+      // Ignore expected cancellation when the user quickly switches to another track
+      if (msg.includes('superseded')) return;
       console.error('Failed to play Audio CD track:', err);
       if (cdPlayRequestIdRef.current === reqId) {
         setDeviceSyncProgress({
@@ -882,7 +906,7 @@ export default function App() {
           deviceName: 'Audio CD',
           current: 0,
           total: 1,
-          title: `CD Read Error: ${String(err)}`,
+          title: `CD Read Error: ${msg}`,
           isComplete: true,
         });
         window.setTimeout(() => {
@@ -5832,6 +5856,11 @@ function hashString(str: string): string {
                 openColumnsTrigger={customizeColumnsTrigger}
                 activeRipSession={cdRipSession}
                 onRipSessionStart={(discId, trackNumbers) => {
+                  if (currentTrack?.id.startsWith(`cd-${discId}-`)) {
+                    setCurrentTrack(null);
+                    setIsPlaying(false);
+                    audioEngine.stop();
+                  }
                   setCdRipSession({
                     isRipping: true,
                     discId,
