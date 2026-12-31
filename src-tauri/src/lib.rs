@@ -3379,6 +3379,11 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .setup(|_app| {
             use tauri::Manager;
+            // Explicitly whitelist the runtime app data & artwork cache directories in Tauri's
+            // asset protocol scope so Linux dot-directories (e.g. ~/.local/share/...) are never
+            // rejected with 403 Forbidden by the generic "**" glob.
+            let _ = _app.asset_protocol_scope().allow_directory(db::get_app_data_dir(), true);
+            let _ = _app.asset_protocol_scope().allow_directory(db::get_artwork_cache_dir(), true);
             #[cfg(target_os = "macos")]
             {
                 if let Ok(menu) = build_native_global_menu(_app.handle()) {

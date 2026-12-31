@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ClassiTunes",
-  "version": "2.7.6",
+  "version": "2.7.7",
   "identifier": "com.classitunes.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -29,6 +29,11 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
+          "$APPLOCALDATA/**",
+          "$APPDATA/**",
+          "$APPCACHE/**",
+          "$HOME/.local/share/com.classitunes.desktop/**",
+          "$TEMP/**",
           "**"
         ]
       }
