@@ -331,6 +331,7 @@ mod platform_cd {
     const IOCTL_CDROM_READ_TOC: u32 = 0x00024000;
     const IOCTL_CDROM_RAW_READ: u32 = 0x0002403E;
     const IOCTL_STORAGE_EJECT_MEDIA: u32 = 0x002D4808;
+    const IOCTL_STORAGE_CHECK_VERIFY2: u32 = 0x002D0800;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -413,6 +414,28 @@ mod platform_cd {
             let Ok(handle) = open_cd_handle(&drive_str) else {
                 continue;
             };
+
+            // Fast media-presence check before reading TOC so empty/unready drives return immediately
+            let mut verify_ret = 0u32;
+            let media_ready = unsafe {
+                DeviceIoControl(
+                    handle,
+                    IOCTL_STORAGE_CHECK_VERIFY2,
+                    None,
+                    0,
+                    None,
+                    0,
+                    Some(&mut verify_ret),
+                    None,
+                )
+                .is_ok()
+            };
+            if !media_ready {
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                continue;
+            }
 
             let mut toc: CdromToc = unsafe { std::mem::zeroed() };
             let mut bytes_ret = 0u32;

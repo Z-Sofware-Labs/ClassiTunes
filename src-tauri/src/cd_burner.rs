@@ -358,7 +358,20 @@ mod platform_burner {
         CACHE.get_or_init(|| std::sync::Mutex::new(None))
     }
 
+    fn burner_probe_lock() -> &'static std::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| std::sync::Mutex::new(()))
+    }
+
     pub fn list_cd_burners() -> Vec<CdBurnerDrive> {
+        // Never allow overlapping IMAPI2 PowerShell probes against a spinning/unreadable optical drive.
+        let Ok(_probe_guard) = burner_probe_lock().try_lock() else {
+            return burner_cache()
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|(_, _, d)| d.clone()))
+                .unwrap_or_default();
+        };
         // Fast <0.2ms Win32 check: skip spawning PowerShell/IMAPIv2 completely if no optical drive is attached
         // or if the attached optical drives & media-presence state have not changed since the last probe.
         let fp = optical_drives_fingerprint();
@@ -448,19 +461,49 @@ if ($results.Count -eq 0) {
 }
 "#;
 
-        let out = Command::new("powershell")
+        // Spawn with a hard 6-second timeout so a scratched/unreadable CD in IMAPIv2 can never hang the app.
+        let mut child = match Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_script])
             .creation_flags(CREATE_NO_WINDOW)
-            .output();
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(_) => return Vec::new(),
+        };
 
-        let Ok(out) = out else {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Some(st),
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+
+        let Some(status) = status else {
             return Vec::new();
         };
-        if !out.status.success() {
+        if !status.success() {
             return Vec::new();
         }
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let trimmed = stdout.trim();
+        let mut stdout_buf = String::new();
+        if let Some(mut out_pipe) = child.stdout.take() {
+            let _ = std::io::Read::read_to_string(&mut out_pipe, &mut stdout_buf);
+        }
+        let trimmed = stdout_buf.trim();
         if trimmed.is_empty() {
             return Vec::new();
         }

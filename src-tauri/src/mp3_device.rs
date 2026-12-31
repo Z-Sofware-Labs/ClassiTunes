@@ -2572,9 +2572,23 @@ pub fn list_connected_devices_native() -> Vec<Mp3Device> {
 
             let is_optical_drive = drive_type == DRIVE_CDROM;
             // For optical drives, ONLY include MP3 / Audio Data CDs (discs with real .mp3/.flac/.m4a files).
-            // Pressed Audio CDs (.cda only), blank CD-Rs, and empty trays are skipped here.
-            if is_optical_drive && !has_data_audio_files(root_path, 0) {
-                continue;
+            // Pressed Audio CDs (.cda only), blank CD-Rs, unreadable/spinning-up discs, and empty trays are skipped.
+            if is_optical_drive {
+                // Fast check via GetVolumeInformationW first so empty or unreadable discs never stall in fs::read_dir
+                let mut probe_vol = [0u16; 64];
+                let mut probe_fs = [0u16; 32];
+                let vol_ok = GetVolumeInformationW(
+                    drive_pcwstr,
+                    Some(&mut probe_vol),
+                    None,
+                    None,
+                    None,
+                    Some(&mut probe_fs),
+                )
+                .is_ok();
+                if !vol_ok || !has_data_audio_files(root_path, 0) {
+                    continue;
+                }
             }
 
             let is_ipod = !is_optical_drive && root_path.join("iPod_Control").exists();

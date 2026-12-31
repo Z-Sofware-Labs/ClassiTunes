@@ -616,14 +616,17 @@ export default function App() {
     };
   }, [selectedDevice?.name]);
 
+  const isRefreshingDevicesRef = useRef(false);
+
   const refreshDevices = useCallback(async () => {
-    if (!isTauri()) return;
+    if (!isTauri() || isRefreshingDevicesRef.current) return;
+    isRefreshingDevicesRef.current = true;
     try {
-      const [rawDevs, cds, burners] = await Promise.all([
-        listConnectedDevices(),
-        listAudioCds(),
-        listCdBurners(),
-      ]);
+      // Probe sequentially so optical drives are never slammed by 3 concurrent Win32/CDFS/IMAPI2 calls
+      // when a scratched or spinning-up CD is inserted (prevents drive lockups and WebView2 stalls).
+      const cds = await listAudioCds();
+      const rawDevs = await listConnectedDevices();
+      const burners = await listCdBurners();
       setHasCdBurner(burners.length > 0);
       // Exclude any optical drive already represented as an Audio CD (e.g. macOS /Volumes/Audio CD or USB CD-ROMs)
       const normPath = (p: string) => p.replace(/[\\/]+$/, '').toLowerCase();
@@ -698,6 +701,8 @@ export default function App() {
       });
     } catch (err) {
       console.warn('Failed to refresh connected devices:', err);
+    } finally {
+      isRefreshingDevicesRef.current = false;
     }
   }, []);
 
