@@ -205,6 +205,7 @@ const SidebarComponent: React.FC<SidebarProps> = ({
 
   const isLight = theme === 'light';
   const isMac = platformInfo.isMacOS;
+  const centerTitle = platformInfo.isMacOS || platformInfo.isLinux;
 
   const libraryItems = playlists.filter(p => p.systemType && p.systemType !== 'user');
   const userPlaylists = playlists.filter(p => !p.systemType || p.systemType === 'user');
@@ -551,9 +552,6 @@ const SidebarComponent: React.FC<SidebarProps> = ({
                     <span>{getSystemIcon(item.systemType)}</span>
                     <span className="truncate">{item.name}</span>
                   </div>
-                  <span className={`text-[10px] pointer-events-none ${isTargeting || isSelected ? 'text-white' : isLight ? 'text-gray-600' : 'text-gray-500'}`}>
-                    {trackCounts[item.id] || 0}
-                  </span>
                 </button>
               );
             })}
@@ -597,11 +595,6 @@ const SidebarComponent: React.FC<SidebarProps> = ({
                       <span className="truncate">Blank {burner.mediaType} ({burner.devicePath})</span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      {burnQueueCount > 0 && (
-                        <span className={`text-[10px] pointer-events-none ${isSelected || isTargeting ? 'text-white/90' : isLight ? 'text-gray-500' : 'text-gray-500'}`}>
-                          {burnQueueCount}
-                        </span>
-                      )}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -650,9 +643,6 @@ const SidebarComponent: React.FC<SidebarProps> = ({
                       <span className="truncate">{cd.label || 'Audio CD'}</span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      <span className={`text-[10px] pointer-events-none ${isSelected ? 'text-white/90' : isLight ? 'text-gray-500' : 'text-gray-500'}`}>
-                        {cd.tracks.length}
-                      </span>
                       <button
                         type="button"
                         onClick={(e) => {
@@ -987,90 +977,76 @@ const SidebarComponent: React.FC<SidebarProps> = ({
 
         {/* Panel Content Body */}
         {isArtworkOpen && (
-          <div className={`flex flex-col animate-in slide-in-from-bottom-2 duration-200 overflow-y-auto flex-1 custom-scrollbar min-h-0 select-none ${isCompact ? 'p-1.5 gap-1.5' : 'p-2.5 gap-2'}`}>
+          <div className="flex flex-col animate-in slide-in-from-bottom-2 duration-200 overflow-hidden flex-1 min-h-0 select-none">
             {/* Artwork Display Container */}
             {displayTrack ? (
-              <div className="flex flex-col gap-1.5 flex-1 min-h-0 items-center justify-center">
-                {/* Artwork Box */}
-                <div 
-                  className={`relative group rounded-lg overflow-hidden border shadow-lg cursor-pointer shrink-0 ${
-                    isLight ? 'bg-white border-[#9faebd]' : 'bg-black border-white/10'
-                  }`}
-                  style={{
-                    width: `${maxArtworkSize}px`,
-                    height: `${maxArtworkSize}px`
-                  }}
-                  onClick={() => setShowFullArtModal(true)}
-                >
-                  {displayCoverUrl ? (
-                    <img
-                      src={displayCoverUrl}
-                      alt={displayTrack.title}
-                      draggable={false}
-                      onDragStart={(e) => e.preventDefault()}
-                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                      decoding="async"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#2a2e36] to-[#15171a] text-slate-400 p-2">
-                      <Disc className="w-10 h-10 stroke-[1.2] opacity-60 animate-spin" style={{ animationDuration: '8s' }} />
-                      <span className="text-[10px] mt-1 font-semibold opacity-60 uppercase tracking-wider text-center truncate w-full">
-                        {displayTrack.album || displayTrack.title}
-                      </span>
-                    </div>
-                  )}
-                  
-                  {/* Glossy Overlay Reflection */}
-                  <div className="absolute inset-0 bg-gradient-to-tr from-white/10 via-transparent to-black/30 pointer-events-none" />
+              <div
+                className={`relative group w-full h-full flex-1 min-h-0 overflow-hidden cursor-pointer ${
+                  isLight ? 'bg-white' : 'bg-black'
+                }`}
+                onClick={() => setShowFullArtModal(true)}
+              >
+                {displayCoverUrl ? (
+                  <img
+                    src={displayCoverUrl}
+                    alt={displayTrack.title}
+                    draggable={false}
+                    onDragStart={(e) => e.preventDefault()}
+                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                    decoding="async"
+                  />
+                ) : (
+                  <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#2a2e36] to-[#15171a] text-slate-400 p-3">
+                    <Disc className="w-10 h-10 stroke-[1.2] opacity-60 animate-spin" style={{ animationDuration: '8s' }} />
+                    <span className="text-[10px] mt-1 font-semibold opacity-60 uppercase tracking-wider text-center truncate w-full">
+                      {displayTrack.album || displayTrack.title}
+                    </span>
+                  </div>
+                )}
 
-                  {/* Play/Pause Hover Overlay */}
-                  <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                    {onTogglePlay && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onTogglePlay();
-                        }}
-                        className="p-1.5 rounded-full bg-blue-600 text-white shadow-lg hover:scale-110 active:scale-95 transition-transform"
-                        title={isDisplayTrackPlaying ? "Pause" : "Play"}
-                      >
-                        {isDisplayTrackPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current ml-0.5" />}
-                      </button>
-                    )}
+                {/* Play/Pause Hover Overlay */}
+                <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
+                  {onTogglePlay && (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        setShowFullArtModal(true);
+                        onTogglePlay();
+                      }}
+                      className="p-1.5 rounded-full bg-blue-600 text-white shadow-lg hover:scale-110 active:scale-95 transition-transform"
+                      title={isDisplayTrackPlaying ? "Pause" : "Play"}
+                    >
+                      {isDisplayTrackPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current ml-0.5" />}
+                    </button>
+                  )}
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowFullArtModal(true);
+                    }}
+                    className="p-1.5 rounded-full bg-black/60 text-white hover:bg-black/80 shadow transition-all"
+                    title="Enlarge Artwork"
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                  </button>
+                  {onOpenGetInfo && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenGetInfo(displayTrack);
                       }}
                       className="p-1.5 rounded-full bg-black/60 text-white hover:bg-black/80 shadow transition-all"
-                      title="Enlarge Artwork"
+                      title="Get Info"
                     >
-                      <Maximize2 className="w-3 h-3" />
+                      <Info className="w-3 h-3" />
                     </button>
-                    {onOpenGetInfo && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenGetInfo(displayTrack);
-                        }}
-                        className="p-1.5 rounded-full bg-black/60 text-white hover:bg-black/80 shadow transition-all"
-                        title="Get Info"
-                      >
-                        <Info className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
+                  )}
                 </div>
               </div>
             ) : (
               /* Placeholder Box when no track */
-              <div 
-                style={{
-                  width: `${maxArtworkSize}px`,
-                  height: `${maxArtworkSize}px`
-                }}
-                className={`mx-auto rounded-lg border border-dashed flex flex-col items-center justify-center p-2 text-center overflow-hidden shrink-0 ${
-                  isLight ? 'bg-[#c5cfe0] border-[#9aa7b9] text-gray-600' : 'bg-[#111111] border-white/10 text-gray-600'
+              <div
+                className={`w-full h-full flex-1 min-h-0 flex flex-col items-center justify-center p-2 text-center overflow-hidden ${
+                  isLight ? 'bg-[#c5cfe0] text-gray-600' : 'bg-[#111111] text-gray-600'
                 }`}
               >
                 <Disc className={`animate-spin ${isLight ? 'text-gray-500' : 'text-gray-700'}`} style={{ animationDuration: '12s', width: maxArtworkSize >= 80 ? '28px' : '20px', height: maxArtworkSize >= 80 ? '28px' : '20px' }} />
@@ -1302,35 +1278,41 @@ const SidebarComponent: React.FC<SidebarProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className={`w-full flex items-center justify-between pb-2 border-b ${
+            <div className={`w-full ${centerTitle ? 'grid grid-cols-[1fr_auto_1fr]' : 'flex justify-between'} items-center pb-2 border-b ${
               isLight ? 'border-gray-300 text-gray-800' : 'border-white/10 text-gray-200'
             }`}>
-              <div className="flex items-center gap-2">
-                {isMac && (
-                  <button 
-                    type="button"
-                    onClick={() => setShowFullArtModal(false)}
-                    className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer mr-1 shrink-0 transition-opacity"
-                    title="Close"
-                  >
-                    <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
-                  </button>
-                )}
+              {centerTitle && (
+                <div className="flex items-center justify-start">
+                  {isMac && (
+                    <button 
+                      type="button"
+                      onClick={() => setShowFullArtModal(false)}
+                      className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer shrink-0 transition-opacity"
+                      title="Close"
+                    >
+                      <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className={`flex items-center gap-2 ${centerTitle ? 'justify-center' : ''}`}>
                 <ImageIcon className={`w-4 h-4 ${isLight ? 'text-blue-600' : 'text-indigo-400'}`} />
                 <span className="font-bold text-sm">Album Artwork</span>
               </div>
-              {!isMac && (
-                <button 
-                  type="button"
-                  onClick={() => setShowFullArtModal(false)}
-                  className={`p-1 rounded-full transition-colors ${
-                    isLight ? 'hover:bg-gray-200 text-gray-600 hover:text-black' : 'hover:bg-white/10 text-gray-400 hover:text-white'
-                  }`}
-                  title="Close"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
+              <div className="flex items-center justify-end">
+                {!isMac && (
+                  <button 
+                    type="button"
+                    onClick={() => setShowFullArtModal(false)}
+                    className={`p-1 rounded-full transition-colors ${
+                      isLight ? 'hover:bg-gray-200 text-gray-600 hover:text-black' : 'hover:bg-white/10 text-gray-400 hover:text-white'
+                    }`}
+                    title="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* High-Res Image Box */}

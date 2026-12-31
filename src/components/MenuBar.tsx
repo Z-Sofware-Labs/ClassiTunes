@@ -498,7 +498,7 @@ const MenuBarComponent: React.FC<MenuBarProps> = (props) => {
 
             {isSubOpen && (
               <div
-                className={`absolute left-full top-0 ml-0.5 min-w-[170px] py-1 rounded-md border shadow-md z-[70] ${
+                className={`absolute left-full top-0 ml-0.5 min-w-[170px] py-1 rounded-md border shadow-md font-normal z-[70] ${
                   isLight
                     ? 'bg-white border-gray-300 text-gray-800'
                     : 'bg-[#222428] border-[#3c3f46] text-gray-100'
@@ -600,7 +600,7 @@ const MenuBarComponent: React.FC<MenuBarProps> = (props) => {
 
             {isOpen && (
               <div
-                className={`absolute left-0 top-full mt-0.5 min-w-[215px] py-1 rounded-md border shadow-md z-[65] ${
+                className={`absolute left-0 top-full mt-0.5 min-w-[215px] py-1 rounded-md border shadow-md font-normal z-[65] ${
                   isLight
                     ? 'bg-white border-gray-300 text-gray-800'
                     : 'bg-[#222428] border-[#3c3f46] text-gray-100'

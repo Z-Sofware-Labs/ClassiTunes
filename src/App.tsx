@@ -6152,6 +6152,7 @@ function hashString(str: string): string {
       <StatusBar
         tracks={statusBarTracks}
         currentTrack={currentTrack}
+        isPlaying={isPlaying}
         onOpenEQ={() => setIsEQOpen(true)}
         onOpenVisualizer={() => setIsVisualizerOpen(true)}
         onOpenAbout={() => setIsAboutOpen(true)}
@@ -6288,30 +6289,36 @@ function hashString(str: string): string {
       {deleteRequest && (
         <div className="fixed inset-0 z-[100] bg-black/60 flex items-center justify-center p-4" onClick={() => finishDeleteRequest('cancel')}>
           <div className={`w-full max-w-md rounded-xl border shadow-2xl p-5 ${theme === 'light' ? 'bg-white border-gray-300 text-gray-900' : 'bg-[#1c1c1c] border-[#3a3a3a] text-gray-100'}`} onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-2.5 pb-2 border-b border-black/10 dark:border-white/10">
-              <div className="flex items-center gap-2">
-                {isMac && (
+            <div className={`${platformInfo.isMacOS || platformInfo.isLinux ? 'grid grid-cols-[1fr_auto_1fr]' : 'flex justify-between'} items-center mb-2.5 pb-2 border-b border-black/10 dark:border-white/10`}>
+              {(platformInfo.isMacOS || platformInfo.isLinux) && (
+                <div className="flex items-center justify-start">
+                  {isMac && (
+                    <button
+                      type="button"
+                      onClick={() => finishDeleteRequest('cancel')}
+                      className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer shrink-0 transition-opacity"
+                      title="Cancel"
+                    >
+                      <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className={`flex items-center gap-2 ${platformInfo.isMacOS || platformInfo.isLinux ? 'justify-center' : ''}`}>
+                <h3 className="text-sm font-semibold">Delete {deleteRequest.ids.length === 1 ? 'Song' : 'Songs'}</h3>
+              </div>
+              <div className="flex items-center justify-end">
+                {!isMac && (
                   <button
                     type="button"
                     onClick={() => finishDeleteRequest('cancel')}
-                    className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer mr-1 shrink-0 transition-opacity"
+                    className={`p-1 rounded transition-colors ${theme === 'light' ? 'hover:bg-gray-200 text-gray-500' : 'hover:bg-white/10 text-gray-400 hover:text-white'}`}
                     title="Cancel"
                   >
-                    <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                    <X className="w-4 h-4" />
                   </button>
                 )}
-                <h3 className="text-sm font-semibold">Delete {deleteRequest.ids.length === 1 ? 'Song' : 'Songs'}</h3>
               </div>
-              {!isMac && (
-                <button
-                  type="button"
-                  onClick={() => finishDeleteRequest('cancel')}
-                  className={`p-1 rounded transition-colors ${theme === 'light' ? 'hover:bg-gray-200 text-gray-500' : 'hover:bg-white/10 text-gray-400 hover:text-white'}`}
-                  title="Cancel"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
             </div>
             <p className={`text-xs leading-5 mb-4 ${theme === 'light' ? 'text-gray-600' : 'text-gray-400'}`}>
               What would you like to delete? You can remove the {deleteRequest.ids.length === 1 ? 'song' : 'songs'} from the ClassiTunes library only, or delete the physical file{deleteRequest.ids.length === 1 ? '' : 's'} as well.
@@ -6327,30 +6334,36 @@ function hashString(str: string): string {
       {duplicateAddRequest && (
         <div className="fixed inset-0 z-[100] bg-black/60 flex items-center justify-center p-4" onClick={() => confirmDuplicateAdd(false)}>
           <div className={`w-full max-w-md rounded-xl border shadow-2xl p-5 ${theme === 'light' ? 'bg-white border-gray-300 text-gray-900' : 'bg-[#1c1c1c] border-[#3a3a3a] text-gray-100'}`} onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-2.5 pb-2 border-b border-black/10 dark:border-white/10">
-              <div className="flex items-center gap-2">
-                {isMac && (
+            <div className={`${platformInfo.isMacOS || platformInfo.isLinux ? 'grid grid-cols-[1fr_auto_1fr]' : 'flex justify-between'} items-center mb-2.5 pb-2 border-b border-black/10 dark:border-white/10`}>
+              {(platformInfo.isMacOS || platformInfo.isLinux) && (
+                <div className="flex items-center justify-start">
+                  {isMac && (
+                    <button
+                      type="button"
+                      onClick={() => confirmDuplicateAdd(false)}
+                      className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer shrink-0 transition-opacity"
+                      title="Cancel"
+                    >
+                      <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className={`flex items-center gap-2 ${platformInfo.isMacOS || platformInfo.isLinux ? 'justify-center' : ''}`}>
+                <h3 className="text-sm font-semibold">Duplicate {duplicateAddRequest.duplicateCount === 1 ? 'Song' : 'Songs'}</h3>
+              </div>
+              <div className="flex items-center justify-end">
+                {!isMac && (
                   <button
                     type="button"
                     onClick={() => confirmDuplicateAdd(false)}
-                    className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer mr-1 shrink-0 transition-opacity"
+                    className={`p-1 rounded transition-colors ${theme === 'light' ? 'hover:bg-gray-200 text-gray-500' : 'hover:bg-white/10 text-gray-400 hover:text-white'}`}
                     title="Cancel"
                   >
-                    <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                    <X className="w-4 h-4" />
                   </button>
                 )}
-                <h3 className="text-sm font-semibold">Duplicate {duplicateAddRequest.duplicateCount === 1 ? 'Song' : 'Songs'}</h3>
               </div>
-              {!isMac && (
-                <button
-                  type="button"
-                  onClick={() => confirmDuplicateAdd(false)}
-                  className={`p-1 rounded transition-colors ${theme === 'light' ? 'hover:bg-gray-200 text-gray-500' : 'hover:bg-white/10 text-gray-400 hover:text-white'}`}
-                  title="Cancel"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
             </div>
             <p className={`text-xs leading-5 mb-4 ${theme === 'light' ? 'text-gray-600' : 'text-gray-400'}`}>
               {duplicateAddRequest.duplicateCount === 1 && duplicateAddRequest.duplicateTitle
@@ -6373,30 +6386,36 @@ function hashString(str: string): string {
             className={`w-full max-w-md rounded-xl border shadow-2xl p-5 ${theme === 'light' ? 'bg-white border-gray-300 text-gray-900' : 'bg-[#1c1c1c] border-[#3a3a3a] text-gray-100'}`}
             onClick={e => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between mb-2.5 pb-2 border-b border-black/10 dark:border-white/10">
-              <div className="flex items-center gap-2">
-                {isMac && !ffmpegInstallPrompt.installing && (
+            <div className={`${platformInfo.isMacOS || platformInfo.isLinux ? 'grid grid-cols-[1fr_auto_1fr]' : 'flex justify-between'} items-center mb-2.5 pb-2 border-b border-black/10 dark:border-white/10`}>
+              {(platformInfo.isMacOS || platformInfo.isLinux) && (
+                <div className="flex items-center justify-start">
+                  {isMac && !ffmpegInstallPrompt.installing && (
+                    <button
+                      type="button"
+                      onClick={() => setFfmpegInstallPrompt(null)}
+                      className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer shrink-0 transition-opacity"
+                      title="Close"
+                    >
+                      <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className={`flex items-center gap-2 ${platformInfo.isMacOS || platformInfo.isLinux ? 'justify-center' : ''}`}>
+                <h3 className="text-sm font-semibold">FFmpeg Required for WMA Import</h3>
+              </div>
+              <div className="flex items-center justify-end">
+                {!isMac && !ffmpegInstallPrompt.installing && (
                   <button
                     type="button"
                     onClick={() => setFfmpegInstallPrompt(null)}
-                    className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer mr-1 shrink-0 transition-opacity"
+                    className={`p-1 rounded transition-colors ${theme === 'light' ? 'hover:bg-gray-200 text-gray-500' : 'hover:bg-white/10 text-gray-400 hover:text-white'}`}
                     title="Close"
                   >
-                    <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                    <X className="w-4 h-4" />
                   </button>
                 )}
-                <h3 className="text-sm font-semibold">FFmpeg Required for WMA Import</h3>
               </div>
-              {!isMac && !ffmpegInstallPrompt.installing && (
-                <button
-                  type="button"
-                  onClick={() => setFfmpegInstallPrompt(null)}
-                  className={`p-1 rounded transition-colors ${theme === 'light' ? 'hover:bg-gray-200 text-gray-500' : 'hover:bg-white/10 text-gray-400 hover:text-white'}`}
-                  title="Close"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
             </div>
             <p className={`text-xs leading-5 mb-3 ${theme === 'light' ? 'text-gray-600' : 'text-gray-400'}`}>
               FFmpeg is required on {platformInfo.isMacOS ? 'macOS' : 'Linux'} to convert and import WMA files into M4A in ClassiTunes.

@@ -17,6 +17,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
 }) => {
   const isLight = theme === 'light';
   const isMac = platformInfo.isMacOS;
+  const centerTitle = platformInfo.isMacOS || platformInfo.isLinux;
   const [version, setVersion] = React.useState<string>(CURRENT_VERSION);
 
   useEffect(() => {
@@ -48,32 +49,38 @@ export const AboutModal: React.FC<AboutModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Header Bar */}
-        <div className={`flex items-center justify-between px-3.5 py-2 border-b ${isLight ? 'bg-slate-100/90 border-slate-200' : 'bg-white/5 border-white/10'}`}>
-          <div className="flex items-center gap-2">
-            {isMac && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer shrink-0 transition-opacity"
-                title="Close"
-              >
-                <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
-              </button>
-            )}
+        <div className={`${centerTitle ? 'grid grid-cols-[1fr_auto_1fr]' : 'flex justify-between'} items-center px-3.5 py-2 border-b ${isLight ? 'bg-slate-100/90 border-slate-200' : 'bg-white/5 border-white/10'}`}>
+          {centerTitle && (
+            <div className="flex items-center justify-start">
+              {isMac && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer shrink-0 transition-opacity"
+                  title="Close"
+                >
+                  <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                </button>
+              )}
+            </div>
+          )}
+          <div className={`flex items-center gap-2 ${centerTitle ? 'justify-center' : ''}`}>
             <span className={`text-[11px] font-semibold tracking-wide ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
               About ClassiTunes
             </span>
           </div>
-          {!isMac && (
-            <button
-              type="button"
-              onClick={onClose}
-              className={`p-1 rounded-full transition-colors ${isLight ? 'hover:bg-slate-200 text-slate-500' : 'hover:bg-white/10 text-slate-400 hover:text-white'}`}
-              title="Close"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <div className="flex items-center justify-end">
+            {!isMac && (
+              <button
+                type="button"
+                onClick={onClose}
+                className={`p-1 rounded-full transition-colors ${isLight ? 'hover:bg-slate-200 text-slate-500' : 'hover:bg-white/10 text-slate-400 hover:text-white'}`}
+                title="Close"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Content Body */}

@@ -56,6 +56,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
 }) => {
   const isLight = theme === 'light';
   const isMac = platformInfo.isMacOS;
+  const centerTitle = platformInfo.isMacOS || platformInfo.isLinux;
   const [activeTab, setActiveTab] = useState<OptionsTab>(initialTab || 'general');
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
@@ -247,31 +248,37 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
           }`}
       >
         {/* Header bar */}
-        <div className={`px-4 py-2.5 border-b flex items-center justify-between shrink-0 ${isLight ? 'bg-[#ebebeb] border-gray-300' : 'bg-[#242424] border-[#333]'}`}>
-          <div className="flex items-center gap-2">
-            {isMac && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer mr-1 shrink-0 transition-opacity"
-                title="Close"
-              >
-                <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
-              </button>
-            )}
+        <div className={`px-4 py-2.5 border-b ${centerTitle ? 'grid grid-cols-[1fr_auto_1fr]' : 'flex justify-between'} items-center shrink-0 ${isLight ? 'bg-[#ebebeb] border-gray-300' : 'bg-[#242424] border-[#333]'}`}>
+          {centerTitle && (
+            <div className="flex items-center justify-start">
+              {isMac && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer shrink-0 transition-opacity"
+                  title="Close"
+                >
+                  <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                </button>
+              )}
+            </div>
+          )}
+          <div className={`flex items-center gap-2 ${centerTitle ? 'justify-center' : ''}`}>
             <Settings className={isLight ? 'w-4 h-4 text-blue-600' : 'w-4 h-4 text-cyan-400'} />
             <h2 id="options-title" className="text-sm font-bold">Preferences</h2>
           </div>
-          {!isMac && (
-            <button
-              type="button"
-              onClick={onClose}
-              className={`p-1.5 rounded-md transition-colors ${isLight ? 'hover:bg-black/10 text-gray-500 hover:text-gray-900' : 'hover:bg-white/10 text-gray-400 hover:text-white'}`}
-              title="Close"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+          <div className="flex items-center justify-end">
+            {!isMac && (
+              <button
+                type="button"
+                onClick={onClose}
+                className={`p-1.5 rounded-md transition-colors ${isLight ? 'hover:bg-black/10 text-gray-500 hover:text-gray-900' : 'hover:bg-white/10 text-gray-400 hover:text-white'}`}
+                title="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* 2-Column Body: Left Sidebar Tabs + Right Content Area */}

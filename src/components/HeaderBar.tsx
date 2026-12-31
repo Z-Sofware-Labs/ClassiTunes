@@ -313,7 +313,7 @@ const HeaderBarComponent: React.FC<HeaderBarProps> = ({
           <div
             data-tauri-drag-region
             className={`w-full px-2.5 py-1 grid grid-cols-[1fr_auto_1fr] items-center text-xs border-b ${isLight
-              ? 'bg-[#2b2b2b] border-black text-white font-bold'
+              ? 'bg-[#2b2b2b] border-black text-white'
               : 'bg-[#181818] border-[#2a2a2a] text-gray-300'
               }`}
             style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
@@ -500,11 +500,11 @@ const HeaderBarComponent: React.FC<HeaderBarProps> = ({
                     <div className="w-full text-center px-[44px] leading-none pt-[1px] pb-[2px] overflow-hidden">
                       <MarqueeText
                         text={currentTrack?.artist ? `${currentTrack.title} — ${currentTrack.artist}` : (currentTrack?.title || '')}
-                        className={`text-[11px] tracking-normal block leading-none ${isLight ? 'text-gray-900 drop-shadow-[0_1px_0_rgba(255,255,255,0.7)]' : 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]'}`}
+                        className="text-[8pt] tracking-normal block leading-tight"
                       >
-                        <span className="font-semibold">{currentTrack?.title}</span>
+                        <span className={`font-bold ${isLight ? 'text-gray-900' : 'text-gray-100'}`}>{currentTrack?.title}</span>
                         {currentTrack?.artist && (
-                          <span className="font-normal opacity-85"> — {currentTrack.artist}</span>
+                          <span className={`font-normal ${isLight ? 'text-gray-700' : 'text-gray-300'}`}> — {currentTrack.artist}</span>
                         )}
                       </MarqueeText>
                     </div>
@@ -802,11 +802,11 @@ const HeaderBarComponent: React.FC<HeaderBarProps> = ({
                 <div className="w-full text-center px-[44px] leading-none pt-[1px] pb-[2px] overflow-hidden">
                   <MarqueeText
                     text={currentTrack.artist ? `${currentTrack.title} — ${currentTrack.artist}` : currentTrack.title}
-                    className={`text-[11px] tracking-normal block leading-none ${isLight ? 'text-gray-900 drop-shadow-[0_1px_0_rgba(255,255,255,0.7)]' : 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]'}`}
+                    className="text-[8pt] tracking-normal block leading-tight"
                   >
-                    <span className="font-semibold">{currentTrack.title}</span>
+                    <span className={`font-bold ${isLight ? 'text-gray-900' : 'text-gray-100'}`}>{currentTrack.title}</span>
                     {currentTrack.artist && (
-                      <span className="font-normal opacity-85"> — {currentTrack.artist}</span>
+                      <span className={`font-normal ${isLight ? 'text-gray-700' : 'text-gray-300'}`}> — {currentTrack.artist}</span>
                     )}
                   </MarqueeText>
                 </div>

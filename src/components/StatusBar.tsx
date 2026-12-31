@@ -1,12 +1,13 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Track } from '../types';
-import { Sliders, Maximize2, Disc, Shuffle, Repeat, Repeat1, FileText, Info, Settings, Gauge, FileSpreadsheet, Check } from 'lucide-react';
+import { Sliders, Maximize2, Disc, Volume2, Shuffle, Repeat, Repeat1, FileText, Info, Settings, Gauge, FileSpreadsheet, Check } from 'lucide-react';
 import { openLogDirectory } from '../utils/tauriWindow';
 import { audioEngine } from '../services/audioEngine';
 
 interface StatusBarProps {
   tracks: Track[];
   currentTrack: Track | null;
+  isPlaying?: boolean;
   onOpenEQ: () => void;
   onOpenVisualizer: () => void;
   onOpenAbout: () => void;
@@ -26,6 +27,7 @@ interface StatusBarProps {
 const StatusBarComponent: React.FC<StatusBarProps> = ({
   tracks,
   currentTrack,
+  isPlaying = false,
   onOpenEQ,
   onOpenVisualizer,
   onOpenAbout,
@@ -39,7 +41,6 @@ const StatusBarComponent: React.FC<StatusBarProps> = ({
   isDeviceView = false,
   hideMenuBarButtons = false,
 }) => {
-  const [showCoverPreview, setShowCoverPreview] = useState(false);
   const [showSpeedPopover, setShowSpeedPopover] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(() => audioEngine.getPlaybackRate());
   const [exportFeedback, setExportFeedback] = useState(false);
@@ -93,37 +94,22 @@ const StatusBarComponent: React.FC<StatusBarProps> = ({
         ? 'bg-[#e2e8f0] border-[#cbd5e1] text-gray-700'
         : 'bg-[#161616] border-black text-gray-400'
       }`}>
-      {/* Left: Active Album Thumbnail */}
+      {/* Left: Active Playback Indicator */}
       <div className="flex items-center gap-2 min-w-0">
         {currentTrack ? (
-          <div className="relative group">
-            <img
-              src={currentTrack.coverUrl}
-              alt=""
-              draggable={false}
-              onClick={() => setShowCoverPreview(!showCoverPreview)}
-              className={`w-5 h-5 rounded object-cover border shadow-sm cursor-pointer hover:opacity-90 ${isLight ? 'border-gray-400' : 'border-white/20'
-                }`}
-            />
-            {/* Popover Preview */}
-            {showCoverPreview && (
-              <div className={`absolute left-0 bottom-7 p-2 rounded-lg border shadow-2xl z-50 animate-in zoom-in-95 duration-150 ${isLight ? 'bg-white border-gray-300 text-gray-800' : 'bg-[#1e1e1e] border-[#333] text-white'
-                }`}>
-                <img
-                  src={currentTrack.coverUrl}
-                  alt=""
-                  draggable={false}
-                  className="w-44 h-44 rounded object-cover border border-black/10"
-                />
-                <div className={`mt-2 font-mono text-[10px] text-center ${isLight ? 'text-gray-900' : 'text-white'}`}>
-                  <p className="font-bold truncate">{currentTrack.title}</p>
-                  <p className={`truncate ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>{currentTrack.artist}</p>
-                </div>
-              </div>
-            )}
-          </div>
+          <Volume2
+            className={`w-4 h-4 shrink-0 ${
+              isPlaying
+                ? isLight
+                  ? 'text-blue-600'
+                  : 'text-cyan-400'
+                : isLight
+                ? 'text-gray-500'
+                : 'text-gray-500'
+            }`}
+          />
         ) : (
-          <Disc className={`w-4 h-4 ${isLight ? 'text-gray-400' : 'text-gray-600'}`} />
+          <Disc className={`w-4 h-4 shrink-0 ${isLight ? 'text-gray-400' : 'text-gray-600'}`} />
         )}
         <span className={`truncate text-[10px] font-medium ${isLight ? 'text-gray-600' : 'text-gray-400'}`}>
           {currentTrack ? `${currentTrack.artist} — ${currentTrack.album}` : 'No track selected'}

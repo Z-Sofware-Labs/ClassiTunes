@@ -306,6 +306,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
 }) => {
   const isLight = theme === 'light';
   const isMac = platformInfo.isMacOS;
+  const centerTitle = platformInfo.isMacOS || platformInfo.isLinux;
   const coverInputRef = useRef<HTMLInputElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const colMenuRef = useRef<HTMLDivElement>(null);
@@ -2149,36 +2150,42 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
             }`}
           >
             <div
-              className={`px-4 py-2.5 border-b flex items-center justify-between ${
+              className={`px-4 py-2.5 border-b ${centerTitle ? 'grid grid-cols-[1fr_auto_1fr]' : 'flex justify-between'} items-center ${
                 isLight ? 'bg-[#ebebeb] border-gray-300' : 'bg-[#242428] border-[#333]'
               }`}
             >
-              <div className="flex items-center gap-2 font-bold text-sm">
-                {isMac && (
-                  <button
-                    type="button"
-                    onClick={() => setIsCdInfoModalOpen(false)}
-                    className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer mr-1 shrink-0 transition-opacity"
-                    title="Close"
-                  >
-                    <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
-                  </button>
-                )}
+              {centerTitle && (
+                <div className="flex items-center justify-start">
+                  {isMac && (
+                    <button
+                      type="button"
+                      onClick={() => setIsCdInfoModalOpen(false)}
+                      className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer shrink-0 transition-opacity"
+                      title="Close"
+                    >
+                      <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className={`flex items-center gap-2 font-bold text-sm ${centerTitle ? 'justify-center' : ''}`}>
                 <Disc className={`w-4 h-4 ${isLight ? 'text-blue-600' : 'text-cyan-400'}`} />
                 <span>CD Info</span>
               </div>
-              {!isMac && (
-                <button
-                  type="button"
-                  onClick={() => setIsCdInfoModalOpen(false)}
-                  className={`p-1 rounded transition-colors ${
-                    isLight ? 'hover:bg-black/10 text-gray-500' : 'hover:bg-white/10 text-gray-400'
-                  }`}
-                  title="Close"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
+              <div className="flex items-center justify-end">
+                {!isMac && (
+                  <button
+                    type="button"
+                    onClick={() => setIsCdInfoModalOpen(false)}
+                    className={`p-1 rounded transition-colors ${
+                      isLight ? 'hover:bg-black/10 text-gray-500' : 'hover:bg-white/10 text-gray-400'
+                    }`}
+                    title="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="p-4 space-y-3">

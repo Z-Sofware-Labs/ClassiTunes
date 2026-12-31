@@ -55,6 +55,7 @@ export const GetSongInfoModal: React.FC<GetSongInfoModalProps> = ({
 }) => {
   const isLight = theme === 'light';
   const isMac = platformInfo.isMacOS;
+  const centerTitle = platformInfo.isMacOS || platformInfo.isLinux;
   const [source, setSource] = useState<LookupSource>('both');
   const [onlyFillMissing, setOnlyFillMissing] = useState<boolean>(false);
   const [isSearching, setIsSearching] = useState<boolean>(false);
@@ -245,25 +246,29 @@ export const GetSongInfoModal: React.FC<GetSongInfoModalProps> = ({
       >
         {/* Header */}
         <div
-          className={`px-4 py-2.5 border-b flex items-center justify-between shrink-0 ${
+          className={`px-4 py-2.5 border-b ${centerTitle ? 'grid grid-cols-[1fr_auto_1fr]' : 'flex justify-between'} items-center shrink-0 ${
             isLight ? 'bg-[#ebebeb] border-gray-300' : 'bg-[#242428] border-[#333]'
           }`}
         >
-          <div className="flex items-center gap-2 font-bold text-sm">
-            {isMac && (
-              <button
-                type="button"
-                disabled={isApplying}
-                onClick={() => {
-                  handleStop();
-                  onClose();
-                }}
-                className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer mr-1 shrink-0 transition-opacity disabled:opacity-40"
-                title="Close"
-              >
-                <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
-              </button>
-            )}
+          {centerTitle && (
+            <div className="flex items-center justify-start">
+              {isMac && (
+                <button
+                  type="button"
+                  disabled={isApplying}
+                  onClick={() => {
+                    handleStop();
+                    onClose();
+                  }}
+                  className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer shrink-0 transition-opacity disabled:opacity-40"
+                  title="Close"
+                >
+                  <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                </button>
+              )}
+            </div>
+          )}
+          <div className={`flex items-center gap-2 font-bold text-sm ${centerTitle ? 'justify-center' : ''}`}>
             <Music className={`w-4 h-4 ${isLight ? 'text-blue-600' : 'text-cyan-400'}`} />
             <span>Get Song Info</span>
             <span
@@ -274,22 +279,24 @@ export const GetSongInfoModal: React.FC<GetSongInfoModalProps> = ({
               {tracks.length} {tracks.length === 1 ? 'song' : 'songs'}
             </span>
           </div>
-          {!isMac && (
-            <button
-              type="button"
-              disabled={isApplying}
-              onClick={() => {
-                handleStop();
-                onClose();
-              }}
-              className={`p-1 rounded transition-colors ${
-                isLight ? 'hover:bg-black/10 text-gray-500' : 'hover:bg-white/10 text-gray-400'
-              }`}
-              title="Close"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+          <div className="flex items-center justify-end">
+            {!isMac && (
+              <button
+                type="button"
+                disabled={isApplying}
+                onClick={() => {
+                  handleStop();
+                  onClose();
+                }}
+                className={`p-1 rounded transition-colors ${
+                  isLight ? 'hover:bg-black/10 text-gray-500' : 'hover:bg-white/10 text-gray-400'
+                }`}
+                title="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Lookup Controls */}

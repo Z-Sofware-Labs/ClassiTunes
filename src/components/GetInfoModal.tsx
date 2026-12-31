@@ -31,6 +31,7 @@ export const GetInfoModal: React.FC<GetInfoModalProps> = ({
 }) => {
   const isLight = theme === 'light';
   const isMac = platformInfo.isMacOS;
+  const centerTitle = platformInfo.isMacOS || platformInfo.isLinux;
 
   // Navigation state: internalNavTrack overrides `track` prop while navigating
   const [internalNavTrack, setInternalNavTrack] = useState<Track | null>(null);
@@ -937,21 +938,25 @@ export const GetInfoModal: React.FC<GetInfoModalProps> = ({
       >
         {/* Header Bar */}
         <div
-          className={`px-4 py-2.5 border-b flex items-center justify-between transition-colors ${
+          className={`px-4 py-2.5 border-b ${centerTitle ? 'grid grid-cols-[1fr_auto_1fr]' : 'flex justify-between'} items-center transition-colors ${
             isLight ? 'bg-[#ebebeb] border-gray-300' : 'bg-[#242424] border-[#333]'
           }`}
         >
-          <div className="flex items-center gap-2 min-w-0">
-            {isMac && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer mr-1 shrink-0 transition-opacity"
-                title="Close"
-              >
-                <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
-              </button>
-            )}
+          {centerTitle && (
+            <div className="flex items-center justify-start">
+              {isMac && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer shrink-0 transition-opacity"
+                  title="Close"
+                >
+                  <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
+                </button>
+              )}
+            </div>
+          )}
+          <div className={`flex items-center gap-2 min-w-0 ${centerTitle ? 'justify-center' : ''}`}>
             <Tag className="w-4 h-4 text-indigo-500 shrink-0" />
             <span
               className={`text-xs font-bold font-sans truncate max-w-[320px] ${
@@ -967,7 +972,7 @@ export const GetInfoModal: React.FC<GetInfoModalProps> = ({
           </div>
 
           {/* Window Close Button */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center justify-end gap-2 shrink-0">
             {!isMac && (
               <button
                 onClick={onClose}
