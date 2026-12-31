@@ -88,8 +88,8 @@ export const ImportMusicButton: React.FC<ImportMusicButtonProps> = ({
       {isOpen && (
         <div className={`absolute left-1/2 -translate-x-1/2 mt-2 w-64 rounded-xl shadow-2xl border p-1.5 z-50 animate-in fade-in zoom-in-95 duration-150 ${
           isLight
-            ? 'bg-white/95 border-gray-200 text-gray-800 backdrop-blur-md'
-            : 'bg-[#252525]/95 border-gray-700 text-gray-100 backdrop-blur-md'
+            ? 'bg-white border-gray-200 text-gray-800'
+            : 'bg-[#252525] border-gray-700 text-gray-100'
         }`}>
           <button
             type="button"

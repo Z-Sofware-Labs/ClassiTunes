@@ -1744,8 +1744,8 @@ export const GetInfoModal: React.FC<GetInfoModalProps> = ({
           style={{ left: `${getArtworkMenuPosition().left}px`, top: `${getArtworkMenuPosition().top}px` }}
           className={`fixed z-[70] w-52 rounded-lg shadow-2xl border py-1 text-xs select-none animate-in fade-in zoom-in-95 duration-100 ${
             isLight
-              ? 'bg-white/95 backdrop-blur-md border-gray-300 text-gray-800 shadow-[0_10px_25px_rgba(0,0,0,0.15)]'
-              : 'bg-[#1e1e1e]/95 backdrop-blur-md border-[#3a3a3a] text-gray-200 shadow-[0_10px_30px_rgba(0,0,0,0.6)]'
+              ? 'bg-white border-gray-300 text-gray-800 shadow-[0_10px_25px_rgba(0,0,0,0.15)]'
+              : 'bg-[#1e1e1e] border-[#3a3a3a] text-gray-200 shadow-[0_10px_30px_rgba(0,0,0,0.6)]'
           }`}
           onClick={(e) => e.stopPropagation()}
         >

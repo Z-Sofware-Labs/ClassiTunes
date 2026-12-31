@@ -2660,7 +2660,7 @@ export default function App() {
   // Depends on the BASE `tracks` array (not mergedTracks) so playback mutations (playCount,
   // coverUrl via playbackMeta) do NOT cause a recompute. The display layer merges playbackMeta.
   const filteredTracks = useMemo(() => {
-    let list = [...tracks];
+    let list: Track[] = tracks;
 
     // Filter by Playlist / System Library
     const activePlaylist = playlists.find(p => p.id === selectedPlaylistId);
@@ -3316,74 +3316,33 @@ function hashString(str: string): string {
     return () => window.removeEventListener('classitunes:stop-playback', handleStopEvent);
   }, [handleStopPlayback]);
 
-  // Track Counts for Sidebar (memoizes smart-playlist evaluations once per pass so folders never re-evaluate them)
-  const trackCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    const existingTrackIds = new Set<string>();
-    for (let i = 0; i < tracks.length; i++) {
-      existingTrackIds.add(tracks[i].id);
-    }
-    const smartCache = new Map<string, Track[]>();
-    const childrenByParent = new Map<string, Playlist[]>();
-    for (const pl of playlists) {
-      if (pl.parentId) {
-        const arr = childrenByParent.get(pl.parentId);
-        if (arr) arr.push(pl);
-        else childrenByParent.set(pl.parentId, [pl]);
-      }
-    }
-    const getSmartMatches = (pl: Playlist): Track[] => {
-      let cached = smartCache.get(pl.id);
-      if (!cached) {
-        cached = evaluateSmartPlaylist(pl, tracks);
-        smartCache.set(pl.id, cached);
-      }
-      return cached;
-    };
-    let topRatedCount: number | null = null;
+  // Sidebar track-count badges were removed; keep a stable empty map to avoid
+  // re-evaluating every Smart Playlist across the entire library on every change.
+  const trackCounts = useMemo<Record<string, number>>(() => ({}), []);
 
-    playlists.forEach(p => {
-      if (p.isFolder) {
-        const trackIdSet = new Set<string>();
-        const collectFolderTrackIds = (fId: string) => {
-          const children = childrenByParent.get(fId);
-          if (!children) return;
-          for (const ch of children) {
-            if (ch.isFolder) {
-              collectFolderTrackIds(ch.id);
-            } else if (ch.isSmart) {
-              getSmartMatches(ch).forEach(t => trackIdSet.add(t.id));
-            } else {
-              for (const id of ch.trackIds) {
-                if (existingTrackIds.has(id)) trackIdSet.add(id);
-              }
-            }
-          }
-        };
-        collectFolderTrackIds(p.id);
-        counts[p.id] = trackIdSet.size;
-      } else if (p.isSmart) {
-        counts[p.id] = getSmartMatches(p).length;
-      } else if (p.systemType === 'all' || p.systemType === 'recently_added' || p.systemType === 'party_shuffle') {
-        counts[p.id] = tracks.length;
-      } else if (p.systemType === 'top_rated') {
-        if (topRatedCount === null) {
-          topRatedCount = 0;
-          for (let i = 0; i < tracks.length; i++) {
-            if (tracks[i].rating >= 4) topRatedCount++;
-          }
-        }
-        counts[p.id] = topRatedCount;
-      } else {
-        const seen = new Set<string>();
-        for (const id of p.trackIds) {
-          if (existingTrackIds.has(id)) seen.add(id);
-        }
-        counts[p.id] = seen.size;
-      }
-    });
-    return counts;
-  }, [tracks, playlists]);
+  const selectedPlaylistObj = useMemo(
+    () => playlists.find(p => p.id === selectedPlaylistId) || null,
+    [playlists, selectedPlaylistId]
+  );
+
+  const handleRowDensityChange = useCallback(
+    (density: 'compact' | 'normal' | 'cozy') => {
+      handleSaveSettings({ ...appSettings, listViewDensity: density });
+    },
+    [appSettings, handleSaveSettings]
+  );
+
+  const handleOpenEQ = useCallback(() => setIsEQOpen(true), []);
+  const handleOpenVisualizer = useCallback(() => setIsVisualizerOpen(true), []);
+  const handleOpenAbout = useCallback(() => setIsAboutOpen(true), []);
+  const handleOpenGeneralOptions = useCallback(() => {
+    setOptionsInitialTab('general');
+    setIsOptionsOpen(true);
+  }, []);
+  const handleToggleShuffle = useCallback(() => setIsShuffle(prev => !prev), []);
+  const handleToggleRepeat = useCallback(() => {
+    setRepeatMode(prev => (prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off'));
+  }, []);
 
   const statusBarTracks = useMemo<Track[]>(() => {
     if (burnModalData) return burnModalData.tracks;
@@ -5686,15 +5645,11 @@ function hashString(str: string): string {
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         isShuffle={isShuffle}
-        onToggleShuffle={() => setIsShuffle(!isShuffle)}
+        onToggleShuffle={handleToggleShuffle}
         repeatMode={repeatMode}
-        onToggleRepeat={() => {
-          if (repeatMode === 'off') setRepeatMode('all');
-          else if (repeatMode === 'all') setRepeatMode('one');
-          else setRepeatMode('off');
-        }}
-        onOpenEQ={() => setIsEQOpen(true)}
-        onOpenVisualizer={() => setIsVisualizerOpen(true)}
+        onToggleRepeat={handleToggleRepeat}
+        onOpenEQ={handleOpenEQ}
+        onOpenVisualizer={handleOpenVisualizer}
         onUpdateRating={handleUpdateRating}
         theme={theme}
         onToggleTheme={toggleTheme}
@@ -5993,11 +5948,9 @@ function hashString(str: string): string {
                   visibleColumns={visibleColumns}
                   onVisibleColumnsChange={handleVisibleColumnsChange}
                   rowDensity={appSettings.listViewDensity || 'normal'}
-                  onRowDensityChange={(density) =>
-                    handleSaveSettings({ ...appSettings, listViewDensity: density })
-                  }
+                  onRowDensityChange={handleRowDensityChange}
                   onSortedTracksChange={handleListSortedTracksChange}
-                  selectedPlaylist={playlists.find(p => p.id === selectedPlaylistId) || null}
+                  selectedPlaylist={selectedPlaylistObj}
                 />
               )}
 
@@ -6024,7 +5977,7 @@ function hashString(str: string): string {
                   onAlbumSortChange={handleAlbumSortChange}
                   isAlbumGrouped={isAlbumGrouped}
                   onToggleAlbumGrouped={handleToggleAlbumGrouped}
-                  selectedPlaylist={playlists.find(p => p.id === selectedPlaylistId) || null}
+                  selectedPlaylist={selectedPlaylistObj}
                 />
               )}
             </div>
@@ -6153,21 +6106,14 @@ function hashString(str: string): string {
         tracks={statusBarTracks}
         currentTrack={currentTrack}
         isPlaying={isPlaying}
-        onOpenEQ={() => setIsEQOpen(true)}
-        onOpenVisualizer={() => setIsVisualizerOpen(true)}
-        onOpenAbout={() => setIsAboutOpen(true)}
-        onOpenOptions={() => {
-          setOptionsInitialTab('general');
-          setIsOptionsOpen(true);
-        }}
+        onOpenEQ={handleOpenEQ}
+        onOpenVisualizer={handleOpenVisualizer}
+        onOpenAbout={handleOpenAbout}
+        onOpenOptions={handleOpenGeneralOptions}
         isShuffle={isShuffle}
-        onToggleShuffle={() => setIsShuffle(!isShuffle)}
+        onToggleShuffle={handleToggleShuffle}
         repeatMode={repeatMode}
-        onToggleRepeat={() => {
-          if (repeatMode === 'off') setRepeatMode('all');
-          else if (repeatMode === 'all') setRepeatMode('one');
-          else setRepeatMode('off');
-        }}
+        onToggleRepeat={handleToggleRepeat}
         theme={theme}
         onExportCsv={handleExportPlaylistCsv}
         isDeviceView={Boolean(selectedDevice)}

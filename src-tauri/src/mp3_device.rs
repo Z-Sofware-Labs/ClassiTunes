@@ -254,13 +254,59 @@ struct RawMtpStorageEntry {
     available_bytes: u64,
 }
 
+/// Fast <0.5ms native COM check of "This PC" to see if any portable/MTP shell item is present.
+/// Avoids spawning powershell.exe (.NET CLR, ~50–70 MB RAM spike) during idle polling when no MTP device is plugged in.
+#[cfg(target_os = "windows")]
+fn has_any_windows_mtp_device_fast() -> bool {
+    use windows::core::w;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName};
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Ok(pc_item): Result<IShellItem, _> = SHCreateItemFromParsingName(
+            w!("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+            None,
+        ) else {
+            return true;
+        };
+        find_child_shell_item(&pc_item, |_, disp, parse_name| {
+            let p = parse_name.unwrap_or("").to_ascii_lowercase();
+            let d = disp.to_ascii_lowercase();
+            if p.len() <= 4 && p.as_bytes().get(1) == Some(&b':') {
+                return false;
+            }
+            p.contains("usb#")
+                || p.contains("ms_comp_mtp")
+                || p.contains("6ac27878-a6fa-4155-ba85-f98f491d4f33")
+                || p.contains("wpd")
+                || d.contains("ipod")
+                || d.contains("walkman")
+                || d.contains("android")
+                || d.contains("galaxy")
+                || d.contains("pixel")
+                || d.contains("sansa")
+                || d.contains("iphone")
+                || d.contains("ipad")
+                || d.contains("player")
+        })
+        .is_some()
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn list_windows_mtp_devices() -> Vec<Mp3Device> {
+    if !has_any_windows_mtp_device_fast() {
+        if let Ok(mut guard) = mtp_devices_cache().lock() {
+            *guard = Some((std::time::Instant::now(), Vec::new()));
+        }
+        return Vec::new();
+    }
     if let Ok(guard) = mtp_devices_cache().lock() {
         if let Some((ts, ref cached)) = *guard {
-            // Keep MTP cache valid for 120 seconds so idle polling does not repeatedly
-            // spawn powershell.exe + .NET CLR processes on Windows.
-            if ts.elapsed() < std::time::Duration::from_secs(120) {
+            // Keep non-empty MTP cache valid for 120 seconds so connected-device polling does not
+            // repeatedly spawn powershell.exe + .NET CLR processes on Windows.
+            if !cached.is_empty() && ts.elapsed() < std::time::Duration::from_secs(120) {
                 return cached.clone();
             }
         }

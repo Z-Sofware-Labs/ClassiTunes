@@ -219,10 +219,10 @@ impl EqChain {
     }
 }
 
-/// Maximum pre-decoded stereo PCM frames kept ahead of playback (~4.0s @ 48 kHz ≈ 1.5 MB).
-const PCM_RING_CAPACITY: usize = 192_000;
-/// Wake the background decoder thread whenever buffered PCM drops below ~2.0s.
-const PCM_RING_LOW_WATER: usize = 96_000;
+/// Maximum pre-decoded stereo PCM frames kept ahead of playback (~2.0s @ 48 kHz ≈ 768 KB).
+const PCM_RING_CAPACITY: usize = 96_000;
+/// Wake the background decoder thread whenever buffered PCM drops below ~1.0s.
+const PCM_RING_LOW_WATER: usize = 48_000;
 /// Initial frames decoded synchronously during `open()` so playback starts immediately (~0.75–1.0s).
 const PCM_INITIAL_PREFILL: usize = 44_100;
 /// Frames decoded per background batch outside any lock (~185ms @ 44.1 kHz).
@@ -423,7 +423,7 @@ impl DeckDecoder {
         let resolved_path = crate::mp3_device::resolve_device_or_local_file_path(file_path)?;
         let path = Path::new(&resolved_path);
         let file = File::open(path).map_err(|e| format!("Failed to open audio file: {e}"))?;
-        let mss_opts = MediaSourceStreamOptions { buffer_len: 512 * 1024 };
+        let mss_opts = MediaSourceStreamOptions { buffer_len: 256 * 1024 };
         let mss = MediaSourceStream::new(Box::new(file), mss_opts);
 
         let mut hint = Hint::new();
@@ -1078,6 +1078,7 @@ static DEVICE_REFRESH_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atom
 pub fn native_audio_refresh_output_device() {
     eprintln!("[NativeAudioEngine] Frontend requested output device refresh");
     DEVICE_REFRESH_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    wake_audio_stream_monitor();
 }
 
 fn get_engine_state() -> Result<&'static Arc<Mutex<EngineSharedState>>, String> {
@@ -1233,10 +1234,30 @@ fn get_engine_state() -> Result<&'static Arc<Mutex<EngineSharedState>>, String> 
 
                             let current_device_name = device.name().unwrap_or_default();
                             let mut poll_counter = 0u32;
+                            let mut stream_is_paused = false;
 
-                            // Keep stream playing until an output device error, unplug, or default device switch occurs
+                            // Keep stream alive until an output device error, unplug, or default device switch occurs.
+                            // Pause the CPAL hardware stream when playback is paused/idle to eliminate ~50–100 Hz
+                            // real-time callback wakeups on older CPUs, waking immediately via STREAM_WAKE on play/resume.
                             while !stream_error_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                                std::thread::sleep(std::time::Duration::from_millis(250));
+                                let want_paused = ATOMIC_PAUSED.load(std::sync::atomic::Ordering::Relaxed);
+                                if want_paused && !stream_is_paused {
+                                    let _ = stream.pause();
+                                    stream_is_paused = true;
+                                } else if !want_paused && stream_is_paused {
+                                    let _ = stream.play();
+                                    stream_is_paused = false;
+                                }
+
+                                let wait_ms = if stream_is_paused { 500 } else { 250 };
+                                wait_audio_stream_monitor(std::time::Duration::from_millis(wait_ms));
+
+                                // Immediately re-check pause state after wakeup so Play/Resume has <0.1ms latency
+                                let now_paused = ATOMIC_PAUSED.load(std::sync::atomic::Ordering::Relaxed);
+                                if !now_paused && stream_is_paused {
+                                    let _ = stream.play();
+                                    stream_is_paused = false;
+                                }
 
                                 // Proactive device migration: when frontend signals `devicechange`, verify the
                                 // default output device actually changed before tearing down the active stream.
@@ -1244,15 +1265,10 @@ fn get_engine_state() -> Result<&'static Arc<Mutex<EngineSharedState>>, String> 
                                 // mid-track audio pauses while preserving immediate Bluetooth auto-switching.
                                 let refresh_signaled = DEVICE_REFRESH_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst);
 
-                                // Periodic device check: every ~1s while playing (4 * 250ms),
-                                // or every ~3s while paused/idle (12 * 250ms) to reduce idle WASAPI wakeups.
+                                // Periodic device check: every ~2s while playing (8 * 250ms),
+                                // or every ~4s while paused/idle (8 * 500ms) to cut WASAPI/ALSA enumeration overhead.
                                 poll_counter = poll_counter.wrapping_add(1);
-                                let check_interval = if ATOMIC_PAUSED.load(std::sync::atomic::Ordering::Relaxed) {
-                                    12
-                                } else {
-                                    4
-                                };
-                                if refresh_signaled || poll_counter % check_interval == 0 {
+                                if refresh_signaled || poll_counter % 8 == 0 {
                                     if let Some(new_dev) = cpal::default_host().default_output_device() {
                                         if let Ok(new_name) = new_dev.name() {
                                             if !new_name.is_empty() && new_name != current_device_name {
@@ -1328,6 +1344,24 @@ pub struct EqBandsPayload {
 
 static CD_PLAY_GEN: AtomicU64 = AtomicU64::new(0);
 static LEGACY_CD_CACHE_CLEANED: AtomicBool = AtomicBool::new(false);
+static STREAM_WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
+
+fn wake_audio_stream_monitor() {
+    let (lock, cvar) = STREAM_WAKE.get_or_init(|| (Mutex::new(0), Condvar::new()));
+    if let Ok(mut seq) = lock.lock() {
+        *seq = seq.wrapping_add(1);
+        cvar.notify_all();
+    }
+}
+
+fn wait_audio_stream_monitor(timeout: std::time::Duration) {
+    let (lock, cvar) = STREAM_WAKE.get_or_init(|| (Mutex::new(0), Condvar::new()));
+    if let Ok(guard) = lock.lock() {
+        let _ = cvar.wait_timeout(guard, timeout);
+    } else {
+        std::thread::sleep(timeout);
+    }
+}
 
 #[tauri::command]
 pub fn native_audio_play(file_path: String, replay_gain_db: Option<f64>) -> Result<NativeAudioState, String> {
@@ -1351,6 +1385,7 @@ pub fn native_audio_play(file_path: String, replay_gain_db: Option<f64>) -> Resu
         publish_atomic_state(0.0, duration, false, false);
         (prev_deck, prev_xf)
     };
+    wake_audio_stream_monitor();
     // Drop old decks outside ENGINE_STATE lock (non-blocking Drop signals decoder threads to exit)
     drop(old_deck);
     drop(old_xf);
@@ -1429,6 +1464,7 @@ pub async fn native_audio_play_cd_track(
             publish_atomic_state(0.0, duration, false, false);
             (prev_deck, prev_xf)
         };
+        wake_audio_stream_monitor();
         drop(prev_deck2);
         drop(prev_xf2);
 
@@ -1472,6 +1508,8 @@ pub fn native_audio_crossfade(
     guard.ended_flag = false;
     ATOMIC_ENDED.store(false, Ordering::Release);
     publish_atomic_state(0.0, duration, false, false);
+    drop(guard);
+    wake_audio_stream_monitor();
 
     Ok(NativeAudioState {
         current_time: 0.0,
@@ -1502,6 +1540,7 @@ pub fn native_audio_resume() -> Result<(), String> {
             }
         }
     }
+    wake_audio_stream_monitor();
     Ok(())
 }
 

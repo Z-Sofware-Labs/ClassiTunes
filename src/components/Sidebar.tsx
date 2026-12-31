@@ -997,7 +997,7 @@ const SidebarComponent: React.FC<SidebarProps> = ({
                   />
                 ) : (
                   <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#2a2e36] to-[#15171a] text-slate-400 p-3">
-                    <Disc className="w-10 h-10 stroke-[1.2] opacity-60 animate-spin" style={{ animationDuration: '8s' }} />
+                    <Disc className="w-10 h-10 stroke-[1.2] opacity-60" />
                     <span className="text-[10px] mt-1 font-semibold opacity-60 uppercase tracking-wider text-center truncate w-full">
                       {displayTrack.album || displayTrack.title}
                     </span>
@@ -1049,7 +1049,7 @@ const SidebarComponent: React.FC<SidebarProps> = ({
                   isLight ? 'bg-[#c5cfe0] text-gray-600' : 'bg-[#111111] text-gray-600'
                 }`}
               >
-                <Disc className={`animate-spin ${isLight ? 'text-gray-500' : 'text-gray-700'}`} style={{ animationDuration: '12s', width: maxArtworkSize >= 80 ? '28px' : '20px', height: maxArtworkSize >= 80 ? '28px' : '20px' }} />
+                <Disc className={`${isLight ? 'text-gray-500' : 'text-gray-700'}`} style={{ width: maxArtworkSize >= 80 ? '28px' : '20px', height: maxArtworkSize >= 80 ? '28px' : '20px' }} />
                 {maxArtworkSize >= 100 && (
                   <span className={`text-[11px] font-medium leading-tight mt-1 ${isLight ? 'text-gray-800' : 'text-gray-500'}`}>No Track</span>
                 )}
@@ -1087,7 +1087,7 @@ const SidebarComponent: React.FC<SidebarProps> = ({
                 className="fixed inset-0 z-40"
                 onClick={() => setShowAddPlaylistMenu(false)}
               />
-              <div className={`absolute bottom-full left-0 mb-1.5 z-50 min-w-[168px] py-1 rounded-lg border shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-100 ${
+              <div className={`absolute bottom-full left-0 mb-1.5 z-50 min-w-[168px] py-1 rounded-lg border shadow-xl animate-in fade-in zoom-in-95 duration-100 ${
                 isLight ? 'bg-white/95 border-gray-300 text-gray-800' : 'bg-[#282828]/95 border-white/10 text-gray-200'
               }`}>
                 <button
@@ -1180,7 +1180,7 @@ const SidebarComponent: React.FC<SidebarProps> = ({
                 className="fixed inset-0 z-40" 
                 onClick={() => setShowAddMusicMenu(false)} 
               />
-              <div className={`absolute bottom-full right-0 mb-1.5 z-50 min-w-[150px] py-1 rounded-lg border shadow-xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-100 ${
+              <div className={`absolute bottom-full right-0 mb-1.5 z-50 min-w-[150px] py-1 rounded-lg border shadow-xl animate-in fade-in zoom-in-95 duration-100 ${
                 isLight ? 'bg-white/95 border-gray-300 text-gray-800' : 'bg-[#282828]/95 border-white/10 text-gray-200'
               }`}>
                 <button
@@ -1346,8 +1346,8 @@ const SidebarComponent: React.FC<SidebarProps> = ({
           }}
           className={`fixed z-50 w-52 rounded-lg shadow-2xl border py-1.5 text-xs select-none ${
             isLight
-              ? 'bg-white/95 backdrop-blur-md border-gray-300 text-gray-800 shadow-[0_10px_25px_rgba(0,0,0,0.15)]'
-              : 'bg-[#1e1e1e]/95 backdrop-blur-md border-[#3a3a3a] text-gray-200 shadow-[0_10px_30px_rgba(0,0,0,0.6)]'
+              ? 'bg-white border-gray-300 text-gray-800 shadow-[0_10px_25px_rgba(0,0,0,0.15)]'
+              : 'bg-[#1e1e1e] border-[#3a3a3a] text-gray-200 shadow-[0_10px_30px_rgba(0,0,0,0.6)]'
           }`}
           onClick={(e) => e.stopPropagation()}
         >
