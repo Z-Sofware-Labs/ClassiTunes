@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Disc,
@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { AppSettings, Track } from '../types';
 import { platformInfo } from '../utils/platform';
+const GetInfoModal = lazy(() => import('./GetInfoModal').then((m) => ({ default: m.GetInfoModal })));
 import {
   AudioCdDrive,
   CdLookupRelease,
@@ -70,6 +71,11 @@ interface AudioCdViewProps {
       trackNumber: number;
       title: string;
       artist: string;
+      album?: string;
+      albumArtist?: string;
+      genre?: string;
+      year?: number;
+      coverUrl?: string;
       startSector: number;
       endSector: number;
       durationSecs: number;
@@ -81,6 +87,8 @@ interface AudioCdViewProps {
   onOpenCdSettings: () => void;
   onRipComplete: (rippedFiles: string[]) => void;
   onUpdateCdCover?: (discId: string, coverUrl: string) => void;
+  onRowDensityChange?: (density: 'compact' | 'normal' | 'cozy') => void;
+  onSelectedTracksChange?: (trackNumbers: number[]) => void;
 }
 
 interface EditableTrackRow {
@@ -90,6 +98,11 @@ interface EditableTrackRow {
   durationSecs: number;
   title: string;
   artist: string;
+  album?: string;
+  albumArtist?: string;
+  genre?: string;
+  year?: string;
+  coverUrl?: string;
   aiffPath?: string | null;
   checked: boolean;
 }
@@ -157,7 +170,19 @@ interface SavedCdMetadata {
   year: string;
   genre: string;
   coverUrl: string;
-  tracks: Record<number, { title: string; artist: string; checked?: boolean }>;
+  tracks: Record<
+    number,
+    {
+      title: string;
+      artist: string;
+      album?: string;
+      albumArtist?: string;
+      genre?: string;
+      year?: string;
+      coverUrl?: string;
+      checked?: boolean;
+    }
+  >;
 }
 
 // In-memory cache preserves full CD metadata (including large pasted base64 covers) across view switches,
@@ -276,6 +301,8 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
   onOpenCdSettings,
   onRipComplete,
   onUpdateCdCover,
+  onRowDensityChange,
+  onSelectedTracksChange,
 }) => {
   const isLight = theme === 'light';
   const isMac = platformInfo.isMacOS;
@@ -297,19 +324,8 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
     year: '',
     coverUrl: '',
   });
-  // Single or Multi-Track Song Info modal (opened from right-click context menu -> Get Info)
-  const [songInfoModal, setSongInfoModal] = useState<{
-    trackNumbers: number[];
-    title: string;
-    artist: string;
-    artistTouched: boolean;
-    artistMixed: boolean;
-    albumTitle: string;
-    albumArtist: string;
-    genre: string;
-    year: string;
-    coverUrl: string;
-  } | null>(null);
+  // Library GetInfoModal state (opened from CD right-click context menu -> Get Info)
+  const [cdGetInfoTrackNums, setCdGetInfoTrackNums] = useState<number[] | null>(null);
   const [itunesQuery, setItunesQuery] = useState('');
   const [itunesResults, setItunesResults] = useState<ItunesAlbumResult[]>([]);
   const [isSearchingItunes, setIsSearchingItunes] = useState(false);
@@ -320,6 +336,9 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
   const [selectedTrackNums, setSelectedTrackNums] = useState<number[]>([]);
   const selectedTrackNumsRef = useRef<number[]>([]);
   selectedTrackNumsRef.current = selectedTrackNums;
+  useEffect(() => {
+    onSelectedTracksChange?.(selectedTrackNums);
+  }, [selectedTrackNums, onSelectedTracksChange]);
   // Classic iTunes single-click-to-edit cell state (no hover input borders; double-click plays track)
   const [editingCell, setEditingCell] = useState<{
     trackNumber: number;
@@ -368,6 +387,11 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
         durationSecs: t.durationSecs,
         title: savedTrk?.title || t.title || `Track ${t.trackNumber.toString().padStart(2, '0')}`,
         artist: savedTrk?.artist || t.artist || '',
+        album: savedTrk?.album,
+        albumArtist: savedTrk?.albumArtist,
+        genre: savedTrk?.genre,
+        year: savedTrk?.year,
+        coverUrl: savedTrk?.coverUrl,
         aiffPath: t.aiffPath ?? null,
         checked: savedTrk?.checked ?? true,
       };
@@ -445,6 +469,11 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
           durationSecs: t.durationSecs,
           title: savedTrk?.title || t.title || `Track ${t.trackNumber.toString().padStart(2, '0')}`,
           artist: savedTrk?.artist || t.artist || '',
+          album: savedTrk?.album,
+          albumArtist: savedTrk?.albumArtist,
+          genre: savedTrk?.genre,
+          year: savedTrk?.year,
+          coverUrl: savedTrk?.coverUrl,
           aiffPath: t.aiffPath ?? null,
           checked: savedTrk?.checked ?? true,
         };
@@ -455,9 +484,18 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
   // Auto-save CD metadata per discId whenever the user edits cells, pastes cover art, or fetches album info
   useEffect(() => {
     if (hydratedDiscIdRef.current !== cdDrive.discId || rows.length === 0) return;
-    const trackMap: Record<number, { title: string; artist: string; checked: boolean }> = {};
+    const trackMap: SavedCdMetadata['tracks'] = {};
     for (const r of rows) {
-      trackMap[r.trackNumber] = { title: r.title, artist: r.artist, checked: r.checked };
+      trackMap[r.trackNumber] = {
+        title: r.title,
+        artist: r.artist,
+        ...(r.album !== undefined ? { album: r.album } : {}),
+        ...(r.albumArtist !== undefined ? { albumArtist: r.albumArtist } : {}),
+        ...(r.genre !== undefined ? { genre: r.genre } : {}),
+        ...(r.year !== undefined ? { year: r.year } : {}),
+        ...(r.coverUrl !== undefined && !r.coverUrl.startsWith('data:') ? { coverUrl: r.coverUrl } : {}),
+        checked: r.checked,
+      };
     }
     saveCdMeta(cdDrive.discId, {
       albumTitle,
@@ -881,56 +919,109 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
           ? [rows[0].trackNumber]
           : [];
       if (nums.length === 0) return;
-      const matchedRows = rows.filter((r) => nums.includes(r.trackNumber));
-      if (matchedRows.length === 0) return;
-
-      const isMulti = matchedRows.length > 1;
-      const firstArtist = matchedRows[0].artist || '';
-      const artistMixed = isMulti && matchedRows.some((r) => (r.artist || '') !== firstArtist);
-
-      setSongInfoModal({
-        trackNumbers: matchedRows.map((r) => r.trackNumber),
-        title: isMulti ? '' : matchedRows[0].title,
-        artist: artistMixed ? '' : firstArtist,
-        artistTouched: !isMulti,
-        artistMixed,
-        albumTitle,
-        albumArtist,
-        genre,
-        year,
-        coverUrl,
-      });
+      setCdGetInfoTrackNums(nums);
     },
-    [albumArtist, albumTitle, coverUrl, genre, rows, selectedTrackNums, year]
+    [rows, selectedTrackNums]
   );
 
-  const saveSongInfoModal = () => {
-    if (!songInfoModal) return;
-    const targetSet = new Set(songInfoModal.trackNumbers);
-    const isMulti = songInfoModal.trackNumbers.length > 1;
+  const rowToCdTrack = useCallback(
+    (row: EditableTrackRow): Track => {
+      const effYearStr = row.year ?? year;
+      const parsedYear = effYearStr.trim() ? parseInt(effYearStr.trim(), 10) : undefined;
+      const rawCover = row.coverUrl || coverUrl || undefined;
+      const resolvedCover = rawCover ? (resolveNativeCoverUrlSync(rawCover) || rawCover) : undefined;
+      return {
+        id: `cd-${cdDrive.discId}-${row.trackNumber}`,
+        title: row.title || `Track ${row.trackNumber.toString().padStart(2, '0')}`,
+        artist: row.artist || albumArtist || 'Unknown Artist',
+        album: row.album ?? (albumTitle || 'Audio CD'),
+        albumArtist: row.albumArtist ?? (albumArtist || 'Unknown Artist'),
+        genre: row.genre ?? (genre || 'Audio CD'),
+        duration: row.durationSecs,
+        year: parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,
+        trackNumber: row.trackNumber,
+        trackTotal: rows.length,
+        discNumber: 1,
+        discTotal: 1,
+        rating: 0,
+        playCount: 0,
+        coverUrl: resolvedCover,
+        audioUrl: '',
+        format: 'CD-DA',
+        sampleRate: 44100,
+        bitrate: 1411,
+        dateAdded: '',
+      };
+    },
+    [albumArtist, albumTitle, cdDrive.discId, coverUrl, genre, rows.length, year]
+  );
 
-    setRows((prev) =>
-      prev.map((row) => {
-        if (!targetSet.has(row.trackNumber)) return row;
-        return {
-          ...row,
-          title: !isMulti ? songInfoModal.title : row.title,
-          artist: !isMulti || songInfoModal.artistTouched ? songInfoModal.artist : row.artist,
-        };
-      })
-    );
-    setAlbumTitle(songInfoModal.albumTitle);
-    setAlbumArtist(songInfoModal.albumArtist);
-    setGenre(songInfoModal.genre);
-    setYear(songInfoModal.year);
-    if (songInfoModal.coverUrl !== coverUrl) {
-      setCoverUrl(songInfoModal.coverUrl);
-      if (songInfoModal.coverUrl) {
-        onUpdateCdCover?.(cdDrive.discId, songInfoModal.coverUrl);
+  const allCdInfoTracks = useMemo(() => rows.map(rowToCdTrack), [rows, rowToCdTrack]);
+
+  const handleSaveCdSongsFromGetInfo = useCallback(
+    async (updatedTracks: Array<Track & { artworkDataUrl?: string; artworkRemoved?: boolean }>) => {
+      if (updatedTracks.length === 0) return;
+      const updatesByTrackNum = new Map<
+        number,
+        {
+          track: Track;
+          cachedCover?: string;
+          artworkRemoved?: boolean;
+        }
+      >();
+
+      for (const ut of updatedTracks) {
+        const tnum = ut.trackNumber ?? Number(ut.id.split('-').pop());
+        if (!Number.isFinite(tnum) || tnum <= 0) continue;
+        let cachedCover: string | undefined;
+        if (ut.artworkDataUrl && !ut.artworkRemoved) {
+          cachedCover = (await cacheCdCoverImage(ut.artworkDataUrl)) || ut.artworkDataUrl;
+        }
+        updatesByTrackNum.set(tnum, {
+          track: ut,
+          cachedCover,
+          artworkRemoved: ut.artworkRemoved,
+        });
       }
-    }
-    setSongInfoModal(null);
-  };
+
+      if (updatesByTrackNum.size === 0) return;
+
+      // Only update the individual edited track(s) — never overwrite disc-level album metadata
+      setRows((prev) =>
+        prev.map((row) => {
+          const patch = updatesByTrackNum.get(row.trackNumber);
+          if (!patch) return row;
+          const t = patch.track;
+          const nextCover = patch.artworkRemoved
+            ? ''
+            : patch.cachedCover !== undefined
+            ? patch.cachedCover
+            : row.coverUrl;
+          return {
+            ...row,
+            title: t.title ?? row.title,
+            artist: t.artist ?? row.artist,
+            album: t.album !== undefined ? t.album : row.album,
+            albumArtist: t.albumArtist !== undefined ? t.albumArtist : row.albumArtist,
+            genre: t.genre !== undefined ? t.genre : row.genre,
+            year: t.year !== undefined && t.year !== null ? String(t.year) : '',
+            coverUrl: nextCover,
+          };
+        })
+      );
+
+      // If the currently playing CD track had its cover changed, refresh its live artwork
+      if (currentTrack) {
+        for (const [tnum, patch] of updatesByTrackNum.entries()) {
+          if (currentTrack.id === `cd-${cdDrive.discId}-${tnum}` && patch.cachedCover) {
+            onUpdateCdCover?.(cdDrive.discId, patch.cachedCover);
+            break;
+          }
+        }
+      }
+    },
+    [cdDrive.discId, currentTrack, onUpdateCdCover]
+  );
 
   const handleCoverFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -939,9 +1030,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
     reader.onload = async () => {
       if (typeof reader.result === 'string') {
         const cachedPath = (await cacheCdCoverImage(reader.result)) || reader.result;
-        if (songInfoModal) {
-          setSongInfoModal((prev) => (prev ? { ...prev, coverUrl: cachedPath } : prev));
-        } else if (isCdInfoModalOpen) {
+        if (isCdInfoModalOpen) {
           setCdInfoDraft((prev) => ({ ...prev, coverUrl: cachedPath }));
         } else {
           setCoverUrl(cachedPath);
@@ -995,9 +1084,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
 
       if (pastedDataUrl) {
         const cachedPath = (await cacheCdCoverImage(pastedDataUrl)) || pastedDataUrl;
-        if (songInfoModal) {
-          setSongInfoModal((prev) => (prev ? { ...prev, coverUrl: cachedPath } : prev));
-        } else if (isCdInfoModalOpen) {
+        if (isCdInfoModalOpen) {
           setCdInfoDraft((prev) => ({ ...prev, coverUrl: cachedPath }));
         } else {
           setCoverUrl(cachedPath);
@@ -1010,7 +1097,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
     } catch {
       setRipMessage({ type: 'error', text: 'Could not read image from clipboard.' });
     }
-  }, [cdDrive.discId, isCdInfoModalOpen, onUpdateCdCover, songInfoModal]);
+  }, [cdDrive.discId, isCdInfoModalOpen, onUpdateCdCover]);
 
   const checkedCount = useMemo(() => rows.filter((r) => r.checked).length, [rows]);
   const allChecked = rows.length > 0 && checkedCount === rows.length;
@@ -1026,7 +1113,11 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
     );
   };
 
-  const updateRowField = (trackNumber: number, field: 'title' | 'artist', value: string) => {
+  const updateRowField = (
+    trackNumber: number,
+    field: 'title' | 'artist' | 'album' | 'albumArtist' | 'genre' | 'year',
+    value: string
+  ) => {
     setRows((prev) =>
       prev.map((r) => (r.trackNumber === trackNumber ? { ...r, [field]: value } : r))
     );
@@ -1115,36 +1206,52 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
       onTogglePlayPause();
       return;
     }
-    const parsedYear = year.trim() ? parseInt(year.trim(), 10) : undefined;
+    const effectiveYearStr = (row.year ?? year).trim();
+    const parsedYear = effectiveYearStr ? parseInt(effectiveYearStr, 10) : undefined;
+    const effectiveCover = (row.coverUrl ?? coverUrl).trim();
     onPlayCdTrack(
       cdDrive,
       row.trackNumber,
       {
         title: row.title.trim() || `Track ${row.trackNumber.toString().padStart(2, '0')}`,
-        artist: row.artist.trim() || albumArtist.trim() || 'Unknown Artist',
-        album: albumTitle.trim() || 'Audio CD',
-        genre: genre.trim() || 'Audio CD',
+        artist: row.artist.trim() || row.albumArtist?.trim() || albumArtist.trim() || 'Unknown Artist',
+        album: (row.album ?? albumTitle).trim() || 'Audio CD',
+        genre: (row.genre ?? genre).trim() || 'Audio CD',
         year: parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,
-        coverUrl: coverUrl.trim() || undefined,
+        coverUrl: effectiveCover || undefined,
       },
-      rows.map((r) => ({
-        trackNumber: r.trackNumber,
-        title: r.title.trim() || `Track ${r.trackNumber.toString().padStart(2, '0')}`,
-        artist: r.artist.trim() || albumArtist.trim() || 'Unknown Artist',
-        startSector: r.startSector,
-        endSector: r.endSector,
-        durationSecs: r.durationSecs,
-        aiffPath: r.aiffPath ?? null,
-      }))
+      rows.map((r) => {
+        const rYearStr = (r.year ?? year).trim();
+        const rParsedYear = rYearStr ? parseInt(rYearStr, 10) : undefined;
+        const rCover = (r.coverUrl ?? coverUrl).trim();
+        return {
+          trackNumber: r.trackNumber,
+          title: r.title.trim() || `Track ${r.trackNumber.toString().padStart(2, '0')}`,
+          artist: r.artist.trim() || r.albumArtist?.trim() || albumArtist.trim() || 'Unknown Artist',
+          album: (r.album ?? albumTitle).trim() || 'Audio CD',
+          albumArtist: (r.albumArtist ?? albumArtist).trim() || undefined,
+          genre: (r.genre ?? genre).trim() || 'Audio CD',
+          year: rParsedYear && Number.isFinite(rParsedYear) ? rParsedYear : undefined,
+          coverUrl: rCover || undefined,
+          startSector: r.startSector,
+          endSector: r.endSector,
+          durationSecs: r.durationSecs,
+          aiffPath: r.aiffPath ?? null,
+        };
+      })
     );
   };
 
-  // Start playing Track 1 when Play is clicked in the main header while viewing this Audio CD
+  // Start playing highlighted track (or Track 1 if nothing highlighted) when Play is clicked in the main header
   useEffect(() => {
     if (playFirstTrigger > lastPlayFirstTriggerRef.current) {
       lastPlayFirstTriggerRef.current = playFirstTrigger;
       if (rows.length > 0) {
-        handleRowPlay(rows[0]);
+        const selSet = new Set(selectedTrackNumsRef.current);
+        const targetRow = selSet.size > 0
+          ? rows.find((r) => selSet.has(r.trackNumber)) ?? rows[0]
+          : rows[0];
+        handleRowPlay(targetRow);
       }
     }
   }, [playFirstTrigger]);
@@ -1188,10 +1295,16 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
       window.clearTimeout(editClickTimerRef.current);
       editClickTimerRef.current = null;
     }
+    // Classic iTunes behavior: only activate inline cell editing when clicking a cell on an
+    // already-selected single row (and ignore double-clicks so double-click always plays the track).
+    if (e.detail !== 1) return;
+    const alreadySelectedSoleRow =
+      selectedTrackNumsRef.current.length === 1 && selectedTrackNumsRef.current[0] === trackNumber;
+    if (!alreadySelectedSoleRow) return;
     editClickTimerRef.current = window.setTimeout(() => {
       editClickTimerRef.current = null;
       setEditingCell({ trackNumber, field });
-    }, 220);
+    }, 450);
   };
 
   const renderEditableCell = (
@@ -1311,33 +1424,33 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
         return renderEditableCell(
           'albumTitle',
           row,
-          albumTitle,
+          row.album ?? albumTitle,
           'Audio CD',
-          (val) => setAlbumTitle(val)
+          (val) => updateRowField(row.trackNumber, 'album', val)
         );
       case 'albumArtist':
         return renderEditableCell(
           'albumArtist',
           row,
-          albumArtist,
+          row.albumArtist ?? albumArtist,
           'Unknown Artist',
-          (val) => setAlbumArtist(val)
+          (val) => updateRowField(row.trackNumber, 'albumArtist', val)
         );
       case 'genre':
         return renderEditableCell(
           'genre',
           row,
-          genre,
+          row.genre ?? genre,
           'Genre',
-          (val) => setGenre(val)
+          (val) => updateRowField(row.trackNumber, 'genre', val)
         );
       case 'year':
         return renderEditableCell(
           'year',
           row,
-          year,
+          row.year ?? year,
           'YYYY',
-          (val) => setYear(val.replace(/[^0-9]/g, '').slice(0, 4)),
+          (val) => updateRowField(row.trackNumber, 'year', val.replace(/[^0-9]/g, '').slice(0, 4)),
           'font-mono'
         );
       case 'status':
@@ -1802,7 +1915,31 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
             );
           })}
 
-          <div className={`my-1 border-t ${isLight ? 'border-gray-200' : 'border-white/10'}`} />
+          <div className={`mt-1.5 px-3 py-2 border-t border-b ${isLight ? 'border-gray-200 bg-gray-50/50' : 'border-white/10 bg-black/10'}`}>
+            <div className={`font-bold text-[10px] uppercase tracking-wider mb-1.5 ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+              Row Height
+            </div>
+            <div className="flex rounded bg-black/5 dark:bg-black/30 p-0.5">
+              {(['compact', 'normal', 'cozy'] as const).map((h) => (
+                <button
+                  key={h}
+                  type="button"
+                  onClick={() => onRowDensityChange?.(h)}
+                  className={`flex-1 py-1 text-[10px] rounded text-center capitalize transition-all cursor-pointer ${
+                    density === h
+                      ? isLight
+                        ? 'bg-white text-blue-600 shadow-sm font-bold'
+                        : 'bg-[#3a3a3a] text-white shadow-sm font-semibold'
+                      : isLight
+                      ? 'text-gray-500 hover:text-gray-900 hover:bg-white/40'
+                      : 'text-gray-400 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  {h}
+                </button>
+              ))}
+            </div>
+          </div>
 
           <button
             type="button"
@@ -1971,254 +2108,31 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
         </div>
       )}
 
-      {/* Song Info Modal (Single or Multi-Track Batch Edit on Audio CD) */}
-      {songInfoModal && (
-        <div
-          className="fixed inset-0 z-[92] bg-black/65 flex items-center justify-center p-4"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setSongInfoModal(null);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Get Song Info"
-            className={`w-full max-w-[440px] rounded-xl shadow-2xl border overflow-hidden text-xs ${
-              isLight
-                ? 'bg-[#f6f6f6] border-gray-300 text-gray-800'
-                : 'bg-[#1c1c1e] border-[#333] text-gray-200'
-            }`}
-          >
-            <div
-              className={`px-4 py-2.5 border-b flex items-center justify-between ${
-                isLight ? 'bg-[#ebebeb] border-gray-300' : 'bg-[#242428] border-[#333]'
-              }`}
-            >
-              <div className="flex items-center gap-2 font-bold text-sm">
-                {isMac && (
-                  <button
-                    type="button"
-                    onClick={() => setSongInfoModal(null)}
-                    className="w-3 h-3 rounded-full bg-[#ff5f56] border border-[#e0443e] hover:bg-[#ff3b30] flex items-center justify-center group cursor-pointer mr-1 shrink-0 transition-opacity"
-                    title="Close"
-                  >
-                    <X className="w-2 h-2 text-black/70 opacity-0 group-hover:opacity-100" />
-                  </button>
-                )}
-                <Music className={`w-4 h-4 ${isLight ? 'text-blue-600' : 'text-cyan-400'}`} />
-                <span>
-                  {songInfoModal.trackNumbers.length > 1
-                    ? `Get Song Info (${songInfoModal.trackNumbers.length} Songs)`
-                    : `Get Song Info — Track ${songInfoModal.trackNumbers[0]}`}
-                </span>
-              </div>
-              {!isMac && (
-                <button
-                  type="button"
-                  onClick={() => setSongInfoModal(null)}
-                  className={`p-1 rounded transition-colors ${
-                    isLight ? 'hover:bg-black/10 text-gray-500' : 'hover:bg-white/10 text-gray-400'
-                  }`}
-                  title="Close"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-
-            <div className="p-4 space-y-3">
-              {songInfoModal.trackNumbers.length > 1 && (
-                <div
-                  className={`px-2.5 py-1.5 rounded-md border text-[11px] ${
-                    isLight
-                      ? 'bg-blue-50 border-blue-200 text-blue-800'
-                      : 'bg-cyan-950/35 border-cyan-900/60 text-cyan-200'
-                  }`}
-                >
-                  Editing <b>{songInfoModal.trackNumbers.length} selected tracks</b> at once. Leave Artist untouched to keep each song&apos;s existing artist.
-                </div>
-              )}
-
-              <div className="flex items-start gap-4">
-                <div className="flex flex-col items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => coverInputRef.current?.click()}
-                    title="Click to select album artwork"
-                    className={`group relative w-20 h-20 rounded-lg border overflow-hidden shrink-0 flex items-center justify-center cursor-pointer ${
-                      isLight
-                        ? 'bg-slate-200 border-gray-300'
-                        : 'bg-[#27272c] border-[#3a3a40]'
-                    }`}
-                  >
-                    {songInfoModal.coverUrl ? (
-                      <img
-                        src={resolveNativeCoverUrlSync(songInfoModal.coverUrl) || songInfoModal.coverUrl}
-                        alt="Album Cover"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <Disc className={`w-9 h-9 ${isLight ? 'text-blue-500/80' : 'text-cyan-400/80'}`} />
-                    )}
-                    <div className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[10px] font-medium">
-                      Browse
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handlePasteCoverFromClipboard()}
-                    className={`w-20 px-1.5 py-1 rounded border text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer ${
-                      isLight
-                        ? 'bg-white hover:bg-gray-100 border-gray-300 text-gray-700'
-                        : 'bg-[#27272c] hover:bg-[#33333a] border-[#3a3a40] text-gray-200'
-                    }`}
-                    title="Paste album cover from clipboard"
-                  >
-                    <ClipboardPaste className="w-3 h-3" />
-                    <span>Paste</span>
-                  </button>
-                </div>
-
-                <div className="flex-1 space-y-2">
-                  {songInfoModal.trackNumbers.length === 1 && (
-                    <div>
-                      <label className="block font-semibold text-[11px] mb-0.5">Title</label>
-                      <input
-                        type="text"
-                        value={songInfoModal.title}
-                        onChange={(e) =>
-                          setSongInfoModal((prev) => (prev ? { ...prev, title: e.target.value } : prev))
-                        }
-                        placeholder={`Track ${songInfoModal.trackNumbers[0]}`}
-                        className={`w-full px-2.5 py-1.5 rounded-md border outline-none ${
-                          isLight
-                            ? 'bg-white border-gray-300 focus:border-blue-500'
-                            : 'bg-[#121214] border-[#3a3a40] focus:border-cyan-500'
-                        }`}
-                      />
-                    </div>
-                  )}
-                  <div>
-                    <label className="block font-semibold text-[11px] mb-0.5">Artist</label>
-                    <input
-                      type="text"
-                      value={songInfoModal.artist}
-                      onChange={(e) =>
-                        setSongInfoModal((prev) =>
-                          prev ? { ...prev, artist: e.target.value, artistTouched: true, artistMixed: false } : prev
-                        )
-                      }
-                      placeholder={songInfoModal.artistMixed ? 'Multiple Values (leave blank to keep)' : 'Unknown Artist'}
-                      className={`w-full px-2.5 py-1.5 rounded-md border outline-none ${
-                        isLight
-                          ? 'bg-white border-gray-300 focus:border-blue-500'
-                          : 'bg-[#121214] border-[#3a3a40] focus:border-cyan-500'
-                      }`}
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-[11px] mb-0.5">Album Title</label>
-                    <input
-                      type="text"
-                      value={songInfoModal.albumTitle}
-                      onChange={(e) =>
-                        setSongInfoModal((prev) => (prev ? { ...prev, albumTitle: e.target.value } : prev))
-                      }
-                      placeholder="Audio CD"
-                      className={`w-full px-2.5 py-1.5 rounded-md border outline-none ${
-                        isLight
-                          ? 'bg-white border-gray-300 focus:border-blue-500'
-                          : 'bg-[#121214] border-[#3a3a40] focus:border-cyan-500'
-                      }`}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-[11px] mb-0.5">Album Artist</label>
-                <input
-                  type="text"
-                  value={songInfoModal.albumArtist}
-                  onChange={(e) =>
-                    setSongInfoModal((prev) => (prev ? { ...prev, albumArtist: e.target.value } : prev))
-                  }
-                  placeholder="Unknown Artist"
-                  className={`w-full px-2.5 py-1.5 rounded-md border outline-none ${
-                    isLight
-                      ? 'bg-white border-gray-300 focus:border-blue-500'
-                      : 'bg-[#121214] border-[#3a3a40] focus:border-cyan-500'
-                  }`}
-                />
-              </div>
-
-              <div className="grid grid-cols-3 gap-2.5">
-                <div className="col-span-2">
-                  <label className="block font-semibold text-[11px] mb-0.5">Genre</label>
-                  <input
-                    type="text"
-                    value={songInfoModal.genre}
-                    onChange={(e) =>
-                      setSongInfoModal((prev) => (prev ? { ...prev, genre: e.target.value } : prev))
-                    }
-                    placeholder="e.g. Rock, Pop, Jazz"
-                    className={`w-full px-2.5 py-1.5 rounded-md border outline-none ${
-                      isLight
-                        ? 'bg-white border-gray-300 focus:border-blue-500'
-                        : 'bg-[#121214] border-[#3a3a40] focus:border-cyan-500'
-                    }`}
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[11px] mb-0.5">Year</label>
-                  <input
-                    type="text"
-                    value={songInfoModal.year}
-                    onChange={(e) =>
-                      setSongInfoModal((prev) =>
-                        prev ? { ...prev, year: e.target.value.replace(/[^0-9]/g, '').slice(0, 4) } : prev
-                      )
-                    }
-                    placeholder="YYYY"
-                    className={`w-full px-2.5 py-1.5 rounded-md border outline-none font-mono ${
-                      isLight
-                        ? 'bg-white border-gray-300 focus:border-blue-500'
-                        : 'bg-[#121214] border-[#3a3a40] focus:border-cyan-500'
-                    }`}
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div
-              className={`px-4 py-2.5 border-t flex items-center justify-end gap-2 ${
-                isLight ? 'bg-[#ebebeb] border-gray-300' : 'bg-[#242428] border-[#333]'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => setSongInfoModal(null)}
-                className={`px-3 py-1.5 rounded-md border text-xs font-medium cursor-pointer ${
-                  isLight
-                    ? 'bg-white hover:bg-gray-100 border-gray-300 text-gray-700'
-                    : 'bg-[#2a2a2e] hover:bg-[#34343a] border-[#444] text-gray-200'
-                }`}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={saveSongInfoModal}
-                className={`px-4 py-1.5 rounded-md text-xs font-semibold text-white cursor-pointer ${
-                  isLight ? 'bg-blue-600 hover:bg-blue-700' : 'bg-cyan-600 hover:bg-cyan-500'
-                }`}
-              >
-                OK
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Library GetInfoModal reused for Individual / Multi-Selected CD Track Edits */}
+      {cdGetInfoTrackNums && cdGetInfoTrackNums.length > 0 && (() => {
+        const selectedTracks = allCdInfoTracks.filter((t) =>
+          cdGetInfoTrackNums.includes(t.trackNumber ?? 0)
+        );
+        if (selectedTracks.length === 0) return null;
+        return (
+          <Suspense fallback={null}>
+            <GetInfoModal
+              isOpen={true}
+              track={selectedTracks.length === 1 ? selectedTracks[0] : null}
+              tracks={selectedTracks.length > 1 ? selectedTracks : null}
+              navigationTracks={allCdInfoTracks}
+              theme={theme}
+              onClose={() => setCdGetInfoTrackNums(null)}
+              onSaveTrack={async (updated) => {
+                await handleSaveCdSongsFromGetInfo([updated]);
+              }}
+              onSaveTracks={async (updatedList) => {
+                await handleSaveCdSongsFromGetInfo(updatedList);
+              }}
+            />
+          </Suspense>
+        );
+      })()}
 
       {/* Manual CD "Get Info" Dialog */}
       {isCdInfoModalOpen && (

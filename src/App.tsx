@@ -400,6 +400,36 @@ export default function App() {
   const [cdLookupTrigger, setCdLookupTrigger] = useState<number>(0);
   const [cdInfoTrigger, setCdInfoTrigger] = useState<number>(0);
   const [cdPlayFirstTrigger, setCdPlayFirstTrigger] = useState<number>(0);
+  const cdSelectedTrackNumsRef = useRef<number[]>([]);
+  const listSortedTracksRef = useRef<Track[]>([]);
+  const handleCdSelectedTracksChange = useCallback((nums: number[]) => {
+    cdSelectedTrackNumsRef.current = nums;
+  }, []);
+  const handleListSortedTracksChange = useCallback((sorted: Track[]) => {
+    listSortedTracksRef.current = sorted;
+  }, []);
+  useEffect(() => {
+    cdSelectedTrackNumsRef.current = [];
+  }, [selectedAudioCd?.discId]);
+  const cdPlayRequestIdRef = useRef<number>(0);
+  const cdPlaySessionRef = useRef<{
+    drive: AudioCdDrive;
+    allTracksMeta: Array<{
+      trackNumber: number;
+      title: string;
+      artist: string;
+      album?: string;
+      albumArtist?: string;
+      genre?: string;
+      year?: number;
+      coverUrl?: string;
+      startSector: number;
+      endSector: number;
+      durationSecs: number;
+      aiffPath?: string | null;
+    }>;
+  } | null>(null);
+  const handlePlayCdTrackRef = useRef<((...args: any[]) => Promise<void>) | null>(null);
   const [customizeColumnsTrigger, setCustomizeColumnsTrigger] = useState<number>(0);
   const [cdRipSession, setCdRipSession] = useState<{
     isRipping: boolean;
@@ -759,6 +789,11 @@ export default function App() {
       trackNumber: number;
       title: string;
       artist: string;
+      album?: string;
+      albumArtist?: string;
+      genre?: string;
+      year?: number;
+      coverUrl?: string;
       startSector: number;
       endSector: number;
       durationSecs: number;
@@ -767,7 +802,23 @@ export default function App() {
   ) => {
     const target = allTracksMeta.find(t => t.trackNumber === trackNumber);
     if (!target) return;
+    const reqId = ++cdPlayRequestIdRef.current;
+    cdPlaySessionRef.current = { drive, allTracksMeta };
     setLoadingCdTrackNumber(trackNumber);
+    // Show LCD buffering indicator when no rip/sync is currently occupying the LCD
+    let setLcdBuffering = false;
+    setDeviceSyncProgress((prev) => {
+      if (prev && prev.active && !prev.isComplete && !prev.title.startsWith('Reading CD Track')) return prev;
+      setLcdBuffering = true;
+      return {
+        active: true,
+        deviceName: 'Audio CD',
+        current: 0,
+        total: 1,
+        title: `Reading CD Track ${target.trackNumber}: ${meta.title}`,
+        isComplete: false,
+      };
+    });
     try {
       const wavPath = await prepareCdTrackForPlayback(
         drive.drivePath,
@@ -777,6 +828,7 @@ export default function App() {
         target.endSector,
         target.aiffPath ?? null
       );
+      if (cdPlayRequestIdRef.current !== reqId) return;
       const { convertFileSrc } = await import('@tauri-apps/api/core');
       const audioUrl = convertFileSrc(wavPath);
       const resolvedCdCover = meta.coverUrl
@@ -786,33 +838,66 @@ export default function App() {
       if (resolvedCdCover) {
         setCachedArtwork(cdTrackId, resolvedCdCover);
       }
-      const cdTrack: Track = {
-        id: cdTrackId,
-        title: meta.title,
-        artist: meta.artist,
-        album: meta.album,
-        genre: meta.genre || 'Audio CD',
-        duration: target.durationSecs,
-        year: meta.year,
-        trackNumber: target.trackNumber,
-        trackTotal: allTracksMeta.length,
-        rating: 0,
-        playCount: 0,
-        coverUrl: resolvedCdCover,
-        audioUrl,
-        format: 'CD-DA',
-        sampleRate: 44100,
-        bitrate: 1411,
-        dateAdded: new Date().toISOString(),
-        filePath: wavPath,
-      };
-      playTrack(cdTrack, [cdTrack]);
+      const nowIso = new Date().toISOString();
+      const cdQueue: Track[] = allTracksMeta.map((t) => {
+        const isTarget = t.trackNumber === target.trackNumber;
+        const tId = `cd-${drive.discId}-${t.trackNumber}`;
+        const rawCover = isTarget ? meta.coverUrl : (t.coverUrl ?? meta.coverUrl);
+        const tCover = rawCover ? (resolveNativeCoverUrlSync(rawCover) || rawCover) : undefined;
+        if (tCover) setCachedArtwork(tId, tCover);
+        return {
+          id: tId,
+          title: isTarget ? meta.title : t.title,
+          artist: isTarget ? meta.artist : t.artist,
+          album: isTarget ? meta.album : (t.album || meta.album),
+          albumArtist: t.albumArtist,
+          genre: isTarget ? (meta.genre || 'Audio CD') : (t.genre || meta.genre || 'Audio CD'),
+          duration: t.durationSecs,
+          year: isTarget ? meta.year : (t.year ?? meta.year),
+          trackNumber: t.trackNumber,
+          trackTotal: allTracksMeta.length,
+          rating: 0,
+          playCount: 0,
+          coverUrl: tCover,
+          audioUrl: isTarget ? audioUrl : '',
+          format: 'CD-DA',
+          sampleRate: 44100,
+          bitrate: 1411,
+          dateAdded: nowIso,
+          filePath: isTarget ? wavPath : undefined,
+        };
+      });
+      const cdTrack = cdQueue.find((t) => t.id === cdTrackId) || cdQueue[0];
+      if (setLcdBuffering) {
+        setDeviceSyncProgress((prev) =>
+          prev && prev.title.startsWith('Reading CD Track') ? null : prev
+        );
+      }
+      playTrack(cdTrack, cdQueue);
     } catch (err) {
       console.error('Failed to play Audio CD track:', err);
+      if (cdPlayRequestIdRef.current === reqId) {
+        setDeviceSyncProgress({
+          active: true,
+          deviceName: 'Audio CD',
+          current: 0,
+          total: 1,
+          title: `CD Read Error: ${String(err)}`,
+          isComplete: true,
+        });
+        window.setTimeout(() => {
+          setDeviceSyncProgress((prev) =>
+            prev && prev.title.startsWith('CD Read Error') ? null : prev
+          );
+        }, 5000);
+      }
     } finally {
-      setLoadingCdTrackNumber(null);
+      if (cdPlayRequestIdRef.current === reqId) {
+        setLoadingCdTrackNumber(null);
+      }
     }
   };
+  handlePlayCdTrackRef.current = handlePlayCdTrack;
 
   const handleStopDeviceSync = async () => {
     if (deviceSyncProgress?.deviceName === 'Audio CD') {
@@ -2298,6 +2383,30 @@ export default function App() {
   }, [mergedTracks]);
 
   const playTrack = useCallback((track: Track, queue?: Track[]) => {
+    // Delegate unprepared Audio CD tracks (e.g., Next/Prev/auto-advance) to on-demand CD extraction
+    if (track.id.startsWith('cd-') && !track.filePath && cdPlaySessionRef.current && handlePlayCdTrackRef.current) {
+      const session = cdPlaySessionRef.current;
+      const cdTarget = session.allTracksMeta.find(
+        (t) => `cd-${session.drive.discId}-${t.trackNumber}` === track.id
+      );
+      if (cdTarget) {
+        void handlePlayCdTrackRef.current(
+          session.drive,
+          cdTarget.trackNumber,
+          {
+            title: cdTarget.title,
+            artist: cdTarget.artist,
+            album: cdTarget.album || track.album || 'Audio CD',
+            genre: cdTarget.genre || track.genre || 'Audio CD',
+            year: cdTarget.year ?? track.year,
+            coverUrl: cdTarget.coverUrl ?? track.coverUrl,
+          },
+          session.allTracksMeta
+        );
+        return;
+      }
+    }
+
     const viewKey = selectedPlaylistIdRef.current;
     const currentViewMissing = missingTrackIdsByViewRef.current[viewKey];
     if (currentViewMissing?.has(track.id)) {
@@ -2446,33 +2555,75 @@ export default function App() {
   }, []);
 
   const togglePlay = () => {
-    if (!currentTrack) {
-      if (selectedAudioCd && selectedAudioCd.tracks.length > 0) {
-        setCdPlayFirstTrigger(n => n + 1);
-        return;
-      }
-      if (selectedDevice) {
-        if (selectedDeviceTracks.length > 0) {
-          playTrack(selectedDeviceTracks[0], selectedDeviceTracks);
-        }
-        return;
-      }
-      if (filteredTracks.length > 0) {
-        playTrack(filteredTracks[0], filteredTracks);
-        return;
-      }
-      if (tracks.length > 0) {
-        playTrack(tracks[0]);
-      }
+    // Strict iTunes behavior:
+    // 1. If playing -> pause.
+    if (isPlaying && currentTrack) {
+      audioEngine.pause();
+      setIsPlaying(false);
       return;
     }
 
-    if (isPlaying) {
-      audioEngine.pause();
-      setIsPlaying(false);
-    } else {
+    // 2. If paused -> if a *different* track is explicitly highlighted in the active view, play it;
+    //    otherwise resume the paused track.
+    if (currentTrack && !isPlaying) {
+      if (selectedAudioCd && selectedAudioCd.tracks.length > 0) {
+        if (cdSelectedTrackNumsRef.current.length > 0) {
+          const selSet = new Set(cdSelectedTrackNumsRef.current);
+          const highlightedCd = selectedAudioCd.tracks.find((t) => selSet.has(t.trackNumber));
+          const highlightedId = highlightedCd ? `cd-${selectedAudioCd.discId}-${highlightedCd.trackNumber}` : null;
+          if (highlightedId && highlightedId !== currentTrack.id) {
+            setCdPlayFirstTrigger(n => n + 1);
+            return;
+          }
+        }
+      } else if (!selectedDevice && !isBurnViewOpen && selectedTrackIds.length > 0) {
+        const activeList =
+          viewMode === 'list' && listSortedTracksRef.current.length > 0
+            ? listSortedTracksRef.current
+            : filteredTracks;
+        const selSet = new Set(selectedTrackIds);
+        const highlighted = activeList.find((t) => selSet.has(t.id));
+        if (highlighted && highlighted.id !== currentTrack.id) {
+          playTrack(highlighted, activeList);
+          return;
+        }
+      }
+
       audioEngine.resume();
       setIsPlaying(true);
+      return;
+    }
+
+    // 3. Stopped (!currentTrack) -> start from highlighted track if one is selected,
+    //    otherwise start from the very first track at the top of the current view sequentially down.
+    if (selectedAudioCd && selectedAudioCd.tracks.length > 0) {
+      setCdPlayFirstTrigger(n => n + 1);
+      return;
+    }
+    if (selectedDevice) {
+      if (selectedDeviceTracks.length > 0) {
+        playTrack(selectedDeviceTracks[0], selectedDeviceTracks);
+      }
+      return;
+    }
+    const activeList =
+      viewMode === 'list' && listSortedTracksRef.current.length > 0
+        ? listSortedTracksRef.current
+        : filteredTracks;
+    if (activeList.length > 0) {
+      if (selectedTrackIds.length > 0) {
+        const selSet = new Set(selectedTrackIds);
+        const highlighted = activeList.find((t) => selSet.has(t.id));
+        if (highlighted) {
+          playTrack(highlighted, activeList);
+          return;
+        }
+      }
+      playTrack(activeList[0], activeList);
+      return;
+    }
+    if (tracks.length > 0) {
+      playTrack(tracks[0], tracks);
     }
   };
 
@@ -5719,6 +5870,10 @@ function hashString(str: string): string {
                       : prev
                   );
                 }}
+                onRowDensityChange={(density) => {
+                  handleSaveSettings({ ...appSettings, listViewDensity: density });
+                }}
+                onSelectedTracksChange={handleCdSelectedTracksChange}
               />
             </Suspense>
           ) : selectedDevice ? (
@@ -5807,6 +5962,7 @@ function hashString(str: string): string {
                   onRowDensityChange={(density) =>
                     handleSaveSettings({ ...appSettings, listViewDensity: density })
                   }
+                  onSortedTracksChange={handleListSortedTracksChange}
                   selectedPlaylist={playlists.find(p => p.id === selectedPlaylistId) || null}
                 />
               )}

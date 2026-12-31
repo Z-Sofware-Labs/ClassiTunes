@@ -43,6 +43,7 @@ interface ListViewProps {
   rowDensity?: 'compact' | 'normal' | 'cozy';
   onRowDensityChange?: (density: 'compact' | 'normal' | 'cozy') => void;
   openColumnsTrigger?: number;
+  onSortedTracksChange?: (tracks: Track[]) => void;
 }
 
 export type ColumnId = 
@@ -711,6 +712,7 @@ const ListViewComponent: React.FC<ListViewProps> = ({
   rowDensity,
   onRowDensityChange,
   openColumnsTrigger = 0,
+  onSortedTracksChange,
 }) => {
 
 
@@ -1349,6 +1351,9 @@ const ListViewComponent: React.FC<ListViewProps> = ({
 
   const sortedTracksRef = useRef<Track[]>(sortedTracks);
   sortedTracksRef.current = sortedTracks;
+  useEffect(() => {
+    onSortedTracksChange?.(sortedTracks);
+  }, [sortedTracks, onSortedTracksChange]);
 
   const handlePlayTrackRow = useCallback((track: Track) => {
     onPlayTrack(track, sortedTracksRef.current);
