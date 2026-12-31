@@ -3403,11 +3403,10 @@ pub fn run() {
             if let Some(window) = target_window {
                 #[cfg(target_os = "linux")]
                 {
-                    // Use native Linux decorations only when a desktop Global Menu bar is active;
-                    // otherwise stay frameless to emulate the single-plane Windows iTunes 6 titlebar.
-                    if detect_linux_global_menu() {
-                        let _ = window.set_decorations(true);
-                    }
+                    // Enable native Linux window decorations across all desktop environments
+                    // (Cinnamon/Mint, GNOME, KDE, XFCE, Wayland/X11) so the window has proper
+                    // OS borders, drop shadows, theme-matched titlebar controls, and edge resizing.
+                    let _ = window.set_decorations(true);
                 }
                 #[cfg(target_os = "windows")]
                 {

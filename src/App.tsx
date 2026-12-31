@@ -5520,12 +5520,12 @@ function hashString(str: string): string {
         onNextTrack={handleNextTrack}
         onPrevTrack={handlePrevTrack}
         onToggleMiniPlayer={() => void handleToggleMiniPlayer()}
-        showCustomTitlebar={!(platformInfo.isLinux && useNativeGlobalMenu)}
+        showCustomTitlebar={!platformInfo.isLinux}
         menuBar={
           !useNativeGlobalMenu ? (
             <MenuBar
               theme={theme}
-              embedded={true}
+              embedded={!platformInfo.isLinux}
             onNewPlaylist={() => handleCreatePlaylist()}
             onNewSmartPlaylist={() => handleCreateSmartPlaylist()}
             onNewPlaylistFolder={() => handleCreatePlaylistFolder()}
