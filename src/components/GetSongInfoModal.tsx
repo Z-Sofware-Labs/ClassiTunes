@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
-  AlertCircle,
   Loader2,
   Music,
   Search,
@@ -294,7 +293,7 @@ export const GetSongInfoModal: React.FC<GetSongInfoModalProps> = ({
         </div>
 
         {/* Lookup Controls */}
-        <div className="p-4 pb-2.5 space-y-2.5 shrink-0">
+        <div className="p-4 space-y-2.5 shrink-0">
           <div
             className={`p-2.5 rounded-lg border space-y-2 ${
               isLight ? 'bg-white border-gray-300' : 'bg-[#151518] border-[#303036]'
@@ -367,100 +366,71 @@ export const GetSongInfoModal: React.FC<GetSongInfoModalProps> = ({
           </div>
         </div>
 
-        {/* Results List */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 space-y-1.5">
-          {rows.map((row, idx) => {
-            const coverSrc = row.match?.coverUrl
-              ? resolveNativeCoverUrlSync(row.match.coverUrl) || row.match.coverUrl
-              : row.track.coverUrl
-              ? resolveNativeCoverUrlSync(row.track.coverUrl) || row.track.coverUrl
-              : null;
+        {/* Results List — shown only after a search concludes with matched results */}
+        {!isSearching && matchedTotalCount > 0 && (
+          <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 space-y-1.5">
+            {rows.map((row, idx) => {
+              if (row.status !== 'matched' || !row.match) return null;
+              const coverSrc = row.match.coverUrl
+                ? resolveNativeCoverUrlSync(row.match.coverUrl) || row.match.coverUrl
+                : row.track.coverUrl
+                ? resolveNativeCoverUrlSync(row.track.coverUrl) || row.track.coverUrl
+                : null;
 
-            return (
-              <div
-                key={row.track.id}
-                className={`p-2 rounded-lg border flex items-center gap-2.5 ${
-                  isLight ? 'bg-white border-gray-200' : 'bg-[#151518] border-[#2c2c32]'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={row.selected && row.status === 'matched'}
-                  disabled={row.status !== 'matched' || isApplying}
-                  onChange={() =>
-                    setRows((prev) =>
-                      prev.map((r, i) => (i === idx ? { ...r, selected: !r.selected } : r))
-                    )
-                  }
-                  className="accent-blue-600 cursor-pointer shrink-0 disabled:opacity-30"
-                />
-
+              return (
                 <div
-                  className={`w-9 h-9 rounded overflow-hidden shrink-0 flex items-center justify-center border ${
-                    isLight ? 'bg-gray-100 border-gray-200' : 'bg-[#222226] border-[#333]'
+                  key={row.track.id}
+                  className={`p-2 rounded-lg border flex items-center gap-2.5 ${
+                    isLight ? 'bg-white border-gray-200' : 'bg-[#151518] border-[#2c2c32]'
                   }`}
                 >
-                  {coverSrc ? (
-                    <img src={coverSrc} alt="" className="w-full h-full object-cover" />
-                  ) : (
-                    <Music className="w-4 h-4 opacity-40" />
-                  )}
-                </div>
+                  <input
+                    type="checkbox"
+                    checked={row.selected}
+                    disabled={isApplying}
+                    onChange={() =>
+                      setRows((prev) =>
+                        prev.map((r, i) => (i === idx ? { ...r, selected: !r.selected } : r))
+                      )
+                    }
+                    className="accent-blue-600 cursor-pointer shrink-0 disabled:opacity-30"
+                  />
 
-                <div className="flex-1 min-w-0">
-                  <div className="font-semibold truncate text-[11px]">
-                    {row.match ? row.match.title : row.track.title}
-                  </div>
-                  <div className={`text-[10px] truncate ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
-                    {row.match ? (
-                      <>
-                        {row.match.artist}
-                        {row.match.album ? ` — ${row.match.album}` : ''}
-                        {row.match.genre ? ` · ${row.match.genre}` : ''}
-                        {row.match.year ? ` · ${row.match.year}` : ''}
-                      </>
+                  <div
+                    className={`w-9 h-9 rounded overflow-hidden shrink-0 flex items-center justify-center border ${
+                      isLight ? 'bg-gray-100 border-gray-200' : 'bg-[#222226] border-[#333]'
+                    }`}
+                  >
+                    {coverSrc ? (
+                      <img src={coverSrc} alt="" className="w-full h-full object-cover" />
                     ) : (
-                      <>
-                        {row.track.artist || 'Unknown Artist'}
-                        {row.track.album ? ` — ${row.track.album}` : ''}
-                      </>
+                      <Music className="w-4 h-4 opacity-40" />
                     )}
                   </div>
-                </div>
 
-                <div className="shrink-0 text-right">
-                  {row.status === 'searching' ? (
-                    <span className={`inline-flex items-center gap-1 text-[10px] ${isLight ? 'text-blue-600' : 'text-cyan-400'}`}>
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                      Searching…
-                    </span>
-                  ) : row.status === 'matched' && row.match ? (
+                  <div className="flex-1 min-w-0">
+                    <div className="font-semibold truncate text-[11px]">
+                      {row.match.title}
+                    </div>
+                    <div className={`text-[10px] truncate ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+                      {row.match.artist}
+                      {row.match.album ? ` — ${row.match.album}` : ''}
+                      {row.match.genre ? ` · ${row.match.genre}` : ''}
+                      {row.match.year ? ` · ${row.match.year}` : ''}
+                    </div>
+                  </div>
+
+                  <div className="shrink-0 text-right">
                     <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-500">
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       {row.match.source}
                     </span>
-                  ) : row.status === 'not_found' ? (
-                    <span className={`text-[10px] ${isLight ? 'text-gray-400' : 'text-gray-500'}`}>
-                      No match
-                    </span>
-                  ) : row.status === 'error' ? (
-                    <span
-                      title={row.error}
-                      className="inline-flex items-center gap-1 text-[10px] text-amber-500"
-                    >
-                      <AlertCircle className="w-3 h-3" />
-                      Error
-                    </span>
-                  ) : (
-                    <span className={`text-[10px] ${isLight ? 'text-gray-400' : 'text-gray-500'}`}>
-                      Pending
-                    </span>
-                  )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
 
         {/* Footer */}
         <div

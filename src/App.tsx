@@ -6106,6 +6106,7 @@ function hashString(str: string): string {
         onPlayTrack={playTrack}
         onTogglePlay={togglePlay}
         onOpenGetInfo={handleOpenGetInfo}
+        onGetSongInfo={!selectedDevice ? (targets) => setSongInfoLookupTracks(targets) : undefined}
         onUpdateRating={handleUpdateRating}
         onAddTrackToPlaylist={handleAddTrackToPlaylist}
         onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}

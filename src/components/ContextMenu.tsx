@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Play, Pause, Info, FolderPlus, Trash2, Star, Heart, Copy, Plus, Disc, Music, FolderOpen, HardDrive, Smartphone, ArrowUpDown, ChevronRight, Check, Shuffle } from 'lucide-react';
+import { Play, Pause, Info, Search, FolderPlus, Trash2, Star, Heart, Copy, Plus, Disc, Music, FolderOpen, HardDrive, Smartphone, ArrowUpDown, ChevronRight, Check, Shuffle } from 'lucide-react';
 import { Track, Playlist, AlbumSortField } from '../types';
 import { openFileLocation, Mp3Device } from '../utils/tauriWindow';
 
@@ -23,6 +23,7 @@ interface ContextMenuProps {
   onPlayTrack: (track: Track, queue?: Track[]) => void;
   onTogglePlay: () => void;
   onOpenGetInfo: (trackOrTracks: Track | Track[], navigationTracks?: Track[]) => void;
+  onGetSongInfo?: (tracks: Track[]) => void;
   onUpdateRating: (trackId: string, rating: number) => void;
   onAddTrackToPlaylist: (trackId: string, playlistId: string) => void;
   onCreatePlaylistWithTrack?: (track: Track) => void;
@@ -58,6 +59,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onPlayTrack,
   onTogglePlay,
   onOpenGetInfo,
+  onGetSongInfo,
   onUpdateRating,
   onAddTrackToPlaylist,
   onCreatePlaylistWithTrack,
@@ -431,6 +433,31 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         </div>
         <span className="text-[10px] opacity-60 font-mono">⌘I</span>
       </button>
+
+      {/* Get Song Info (MusicBrainz / Apple iTunes online lookup) */}
+      {onGetSongInfo && !isDeviceContext && (
+        <button
+          onClick={() => {
+            const targets = effectiveTrackIds.length > 1 ? effectiveSelectedTracks : [track];
+            if (targets.length > 0) {
+              onGetSongInfo(targets);
+            }
+            onClose();
+          }}
+          className={`w-full px-3 py-1.5 flex items-center justify-between transition-colors ${
+            isLight ? 'hover:bg-blue-600 hover:text-white' : 'hover:bg-indigo-600 hover:text-white'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            <Search className="w-3.5 h-3.5 text-cyan-500" />
+            <span>
+              {effectiveTrackIds.length > 1
+                ? `Get Song Info… (${effectiveTrackIds.length} ${isCheckboxEngaged ? 'checked items' : 'items'})`
+                : 'Get Song Info…'}
+            </span>
+          </div>
+        </button>
+      )}
 
       {/* Sort By Submenu in Album View */}
       {isAlbumView && (
