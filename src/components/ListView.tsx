@@ -245,6 +245,7 @@ interface TrackRowProps {
   isLight: boolean;
   isLinux: boolean;
   pyClass: string;
+  rowHeightPx: number;
   isMenuOpen: boolean;
   userPlaylists: Playlist[];
   onPlayTrackRow: (track: Track) => void;
@@ -277,6 +278,7 @@ const TrackRow = React.memo<TrackRowProps>(({
   isLight,
   isLinux,
   pyClass,
+  rowHeightPx,
   isMenuOpen,
   userPlaylists,
   onPlayTrackRow,
@@ -343,11 +345,7 @@ const TrackRow = React.memo<TrackRowProps>(({
           : isLight ? 'bg-white hover:bg-blue-100/70 text-gray-900' : 'bg-[#131315] hover:bg-[#282932] text-gray-100'
       }`}
       id={`track-row-${track.id}`}
-      style={{
-        contentVisibility: 'auto',
-        containIntrinsicSize: 'auto 36px',
-        contain: 'layout style paint',
-      } as React.CSSProperties}
+      style={{ height: `${rowHeightPx}px` }}
     >
       {/* Dynamic Ordered Columns */}
       {visibleColumns.map((colId) => {
@@ -1428,16 +1426,16 @@ const ListViewComponent: React.FC<ListViewProps> = ({
     } catch (e) {}
   };
 
-  // Windowed Virtualization Calculation: on Linux/WebKitGTK use 35 rows overscan buffer
+  // Windowed Virtualization Calculation: on Linux/WebKitGTK use a larger overscan buffer
   // to ensure zero blank frame stutter during high-speed momentum mousewheel/touchpad scrolling
-  const OVERSCAN = 10;
+  const OVERSCAN = isLinux ? 28 : 14;
   const CHUNK_STEP = 6; // Quantize window boundaries to avoid re-slicing on every single pixel/row step
   const totalTrackCount = sortedTracks.length;
   const isVirtualizationActive = totalTrackCount > 60;
   const [measuredRowHeight, setMeasuredRowHeight] = useState(estimatedRowHeight);
   const [tableHeaderHeight, setTableHeaderHeight] = useState(0);
 
-  const rowH = Math.max(20, measuredRowHeight || estimatedRowHeight || 36);
+  const rowH = Math.max(20, measuredRowHeight || estimatedRowHeight || 28);
   const contentScrollTop = Math.max(0, scrollTop - tableHeaderHeight);
   const rawStartIndex = isVirtualizationActive
     ? Math.max(0, Math.floor(contentScrollTop / rowH) - OVERSCAN)
@@ -1462,14 +1460,18 @@ const ListViewComponent: React.FC<ListViewProps> = ({
   }, [sortedTracks, isVirtualizationActive, startIndex, endIndex]);
 
   useLayoutEffect(() => {
-    // Set deterministic exact row height immediately without triggering DOM layout thrashing
-    setMeasuredRowHeight(estimatedRowHeight);
-    const header = tableContainerRef.current?.querySelector<HTMLTableSectionElement>('thead');
+    const container = tableContainerRef.current;
+    const header = container?.querySelector<HTMLTableSectionElement>('thead');
     if (header) {
       const h = header.offsetHeight;
       if (h > 0) setTableHeaderHeight(h);
     }
-  }, [estimatedRowHeight]);
+    // Measure actual rendered row height once after density/font change so topSpacerHeight
+    // matches real pixel height exactly on Linux/macOS/Windows (prevents scroll jumping).
+    const sampleRow = container?.querySelector<HTMLTableRowElement>('tbody tr[id^="track-row-"]');
+    const realH = sampleRow ? Math.round(sampleRow.getBoundingClientRect().height) : 0;
+    setMeasuredRowHeight(realH >= 20 ? realH : estimatedRowHeight);
+  }, [estimatedRowHeight, sortedTracks.length > 0]);
 
   const resetDragAndBoxSelection = () => {
     isMouseDownRef.current = false;
@@ -1707,10 +1709,10 @@ const ListViewComponent: React.FC<ListViewProps> = ({
         ref={tableContainerRef}
         className="flex-1 overflow-auto custom-scrollbar relative"
         onMouseDown={handleContainerMouseDown}
-        // On Linux/WebKitGTK, explicitly promoting the scroll container to its own
-        // compositor layer avoids the browser having to repaint the full-page layer
-        // on every scroll event. transform: translateZ(0) ensures hardware rasterization.
-        style={{ willChange: 'transform, scroll-position', transform: 'translateZ(0)' }}
+        // Disable CSS scroll anchoring so virtualized top-spacer updates never cause
+        // WebKitGTK scroll-position jump feedback loops, and avoid translateZ(0) on
+        // sticky-header scroll containers which triggers WebKitGTK compositing jitter.
+        style={{ overflowAnchor: 'none' }}
       >
         {/* Rubberband / Box Selection Overlay Portaled to Document Body so transforms/offsets never displace it */}
         {selectionBox && typeof document !== 'undefined' && createPortal(
@@ -1870,6 +1872,7 @@ const ListViewComponent: React.FC<ListViewProps> = ({
                   isLight={isLight}
                   isLinux={isLinux}
                   pyClass={pyClass}
+                  rowHeightPx={estimatedRowHeight}
                   isMenuOpen={contextMenuTrackId === track.id}
                   userPlaylists={userPlaylists}
                   onPlayTrackRow={handlePlayTrackRow}
