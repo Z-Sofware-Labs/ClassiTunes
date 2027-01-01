@@ -1818,7 +1818,7 @@ export default function App() {
               }
             }
 
-            const BATCH = 32;
+            const BATCH = 8;
             const albumCoverMap = new Map<string, string>();
             for (let i = 0; i < repPaths.length; i += BATCH) {
               const slice = repPaths.slice(i, i + BATCH);
@@ -1835,6 +1835,10 @@ export default function App() {
                     setCachedArtwork(albumKey, resolved);
                   }
                 }
+              }
+              // Yield between small batches so older CPUs stay responsive while scrolling after launch
+              if (i + BATCH < repPaths.length) {
+                await new Promise(r => setTimeout(r, 150));
               }
             }
 
@@ -1872,7 +1876,7 @@ export default function App() {
             // Yield to browser rendering before running metadata backfill
             await new Promise(r => setTimeout(r, 1600));
 
-            const BATCH = 64;
+            const BATCH = 12;
             const metaUpdateMap = new Map<string, { bitrate?: number; sampleRate?: number; duration?: number; format?: string }>();
             for (let i = 0; i < tracksNeedingMetadata.length; i += BATCH) {
               const slice = tracksNeedingMetadata.slice(i, i + BATCH);
@@ -1890,6 +1894,10 @@ export default function App() {
                     });
                   }
                 }
+              }
+              // Yield between small batches so older CPUs stay responsive while scrolling after launch
+              if (i + BATCH < tracksNeedingMetadata.length) {
+                await new Promise(r => setTimeout(r, 150));
               }
             }
             if (metaUpdateMap.size > 0) {

@@ -1571,7 +1571,7 @@ const AlbumGridViewComponent: React.FC<AlbumGridViewProps> = ({
         className={`flex-1 overflow-y-auto p-6 select-none custom-scrollbar ${
           isLight ? 'bg-[#f4f6f9]' : 'bg-[#121212]'
         }`}
-        style={{ overflowAnchor: 'none', willChange: 'scroll-position' }}
+        style={{ willChange: 'scroll-position', transform: 'translateZ(0)', overflowAnchor: 'none' }}
       >
         {/* Rubberband / Box Selection Overlay Portaled to Document Body so transforms/offsets never displace it */}
         {selectionBox && typeof document !== 'undefined' && createPortal(
