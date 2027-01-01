@@ -345,7 +345,10 @@ const TrackRow = React.memo<TrackRowProps>(({
           : isLight ? 'bg-white hover:bg-blue-100/70 text-gray-900' : 'bg-[#131315] hover:bg-[#282932] text-gray-100'
       }`}
       id={`track-row-${track.id}`}
-      style={{ height: `${rowHeightPx}px` }}
+      style={{
+        height: `${rowHeightPx}px`,
+        contain: 'layout style paint',
+      } as React.CSSProperties}
     >
       {/* Dynamic Ordered Columns */}
       {visibleColumns.map((colId) => {
@@ -855,26 +858,38 @@ const ListViewComponent: React.FC<ListViewProps> = ({
   const pyClass = rowHeight === 'compact' ? 'py-0.5' : rowHeight === 'relaxed' ? 'py-1.5' : 'py-1';
   const estimatedRowHeight = rowHeight === 'compact' ? 24 : rowHeight === 'relaxed' ? 32 : 28;
 
+  const OVERSCAN = 12;
+  const CHUNK_STEP = 6; // Quantize window boundaries to avoid re-slicing on every single pixel/row step
   const tableContainerRef = useRef<HTMLDivElement | null>(null);
-  const [scrollTop, setScrollTop] = useState(0);
+  const [windowStartIndex, setWindowStartIndex] = useState(0);
   const [containerHeight, setContainerHeight] = useState(600);
+  const rowHRef = useRef<number>(estimatedRowHeight);
+  const tableHeaderHeightRef = useRef<number>(0);
 
-  // Measure container height & track scroll position for virtualization (throttled via requestAnimationFrame)
+  // Measure container height & track quantized window start for virtualization.
+  // Only triggers a React re-render when crossing a CHUNK_STEP row boundary (~95% fewer scroll renders).
   const rafScrollRef = useRef<number | null>(null);
   useEffect(() => {
     const el = tableContainerRef.current;
     if (!el) return;
 
+    const syncWindowStart = () => {
+      const contentTop = Math.max(0, el.scrollTop - tableHeaderHeightRef.current);
+      const rawStart = Math.max(0, Math.floor(contentTop / rowHRef.current) - OVERSCAN);
+      const quantized = Math.floor(rawStart / CHUNK_STEP) * CHUNK_STEP;
+      setWindowStartIndex((prev) => (prev === quantized ? prev : quantized));
+    };
+
     const handleScroll = () => {
       if (rafScrollRef.current !== null) return;
       rafScrollRef.current = requestAnimationFrame(() => {
         rafScrollRef.current = null;
-        setScrollTop(el.scrollTop);
+        syncWindowStart();
       });
     };
 
     setContainerHeight(el.clientHeight || 600);
-    setScrollTop(el.scrollTop || 0);
+    syncWindowStart();
     el.addEventListener('scroll', handleScroll, { passive: true });
 
     const observer = new ResizeObserver((entries) => {
@@ -1426,23 +1441,17 @@ const ListViewComponent: React.FC<ListViewProps> = ({
     } catch (e) {}
   };
 
-  // Windowed Virtualization Calculation: on Linux/WebKitGTK use a larger overscan buffer
-  // to ensure zero blank frame stutter during high-speed momentum mousewheel/touchpad scrolling
-  const OVERSCAN = isLinux ? 28 : 14;
-  const CHUNK_STEP = 6; // Quantize window boundaries to avoid re-slicing on every single pixel/row step
+  // Windowed Virtualization Calculation using quantized windowStartIndex
   const totalTrackCount = sortedTracks.length;
   const isVirtualizationActive = totalTrackCount > 60;
   const [measuredRowHeight, setMeasuredRowHeight] = useState(estimatedRowHeight);
   const [tableHeaderHeight, setTableHeaderHeight] = useState(0);
 
   const rowH = Math.max(20, measuredRowHeight || estimatedRowHeight || 28);
-  const contentScrollTop = Math.max(0, scrollTop - tableHeaderHeight);
-  const rawStartIndex = isVirtualizationActive
-    ? Math.max(0, Math.floor(contentScrollTop / rowH) - OVERSCAN)
-    : 0;
-  // Snap startIndex to multiples of CHUNK_STEP to preserve stable slice references
+  rowHRef.current = rowH;
+  tableHeaderHeightRef.current = tableHeaderHeight;
   const startIndex = isVirtualizationActive
-    ? Math.floor(rawStartIndex / CHUNK_STEP) * CHUNK_STEP
+    ? Math.min(windowStartIndex, Math.max(0, totalTrackCount - 1))
     : 0;
   const visibleCount = isVirtualizationActive
     ? Math.ceil((containerHeight || 600) / rowH) + OVERSCAN * 2 + CHUNK_STEP
@@ -1709,10 +1718,9 @@ const ListViewComponent: React.FC<ListViewProps> = ({
         ref={tableContainerRef}
         className="flex-1 overflow-auto custom-scrollbar relative"
         onMouseDown={handleContainerMouseDown}
-        // Disable CSS scroll anchoring so virtualized top-spacer updates never cause
-        // WebKitGTK scroll-position jump feedback loops, and avoid translateZ(0) on
-        // sticky-header scroll containers which triggers WebKitGTK compositing jitter.
-        style={{ overflowAnchor: 'none' }}
+        // Keep GPU scroll-position compositing while disabling CSS scroll anchoring
+        // (and avoiding translateZ(0) on sticky-header containers).
+        style={{ overflowAnchor: 'none', willChange: 'scroll-position' }}
       >
         {/* Rubberband / Box Selection Overlay Portaled to Document Body so transforms/offsets never displace it */}
         {selectionBox && typeof document !== 'undefined' && createPortal(
