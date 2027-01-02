@@ -1268,9 +1268,10 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
     ripFormat === 'FLAC' || ripFormat === 'WAV' ? ripFormat : `${ripFormat} ${ripBitrate}k`;
 
   const density = appSettings.listViewDensity || 'normal';
-  const cellPy = density === 'compact' ? 'py-0.5' : density === 'cozy' ? 'py-1.5' : 'py-1';
-  const inputPy = density === 'compact' ? 'py-0' : density === 'cozy' ? 'py-1' : 'py-0.5';
-  const rowTextClass = density === 'compact' ? 'text-[11px] leading-tight' : 'text-xs';
+  const cellPy = density === 'compact' ? 'py-1' : density === 'cozy' ? 'py-2' : 'py-1.5';
+  const inputPy = density === 'compact' ? 'py-0.5' : density === 'cozy' ? 'py-1.5' : 'py-1';
+  const cdRowHeightPx = density === 'compact' ? 20 : density === 'cozy' ? 28 : 24;
+  const rowTextClass = density === 'compact' ? 'text-[11px] leading-tight' : 'text-xs leading-tight';
 
   const activeInputCls = `w-full px-1.5 ${inputPy} rounded border focus:outline-none truncate ${rowTextClass} ${
     isLight
@@ -1829,6 +1830,7 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
                 <tr
                   key={row.trackNumber}
                   data-cd-track={row.trackNumber}
+                  style={{ height: `${cdRowHeightPx}px` }}
                   onClick={(e) => handleCdRowClick(row.trackNumber, e)}
                   onContextMenu={() => {
                     if (!selectedTrackNums.includes(row.trackNumber)) {
@@ -1913,29 +1915,23 @@ export const AudioCdView: React.FC<AudioCdViewProps> = ({
           })}
 
           <div className={`mt-1.5 px-3 py-2 border-t border-b ${isLight ? 'border-gray-200 bg-gray-50/50' : 'border-white/10 bg-black/10'}`}>
-            <div className={`font-bold text-[10px] uppercase tracking-wider mb-1.5 ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+            <label className={`block font-bold text-[10px] uppercase tracking-wider mb-1.5 ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
               Row Height
-            </div>
-            <div className="flex rounded bg-black/5 dark:bg-black/30 p-0.5">
-              {(['compact', 'normal', 'cozy'] as const).map((h) => (
-                <button
-                  key={h}
-                  type="button"
-                  onClick={() => onRowDensityChange?.(h)}
-                  className={`flex-1 py-1 text-[10px] rounded text-center capitalize transition-all cursor-pointer ${
-                    density === h
-                      ? isLight
-                        ? 'bg-white text-blue-600 shadow-sm font-bold'
-                        : 'bg-[#3a3a3a] text-white shadow-sm font-semibold'
-                      : isLight
-                      ? 'text-gray-500 hover:text-gray-900 hover:bg-white/40'
-                      : 'text-gray-400 hover:text-white hover:bg-white/5'
-                  }`}
-                >
-                  {h}
-                </button>
-              ))}
-            </div>
+            </label>
+            <select
+              value={density}
+              onChange={(e) => onRowDensityChange?.(e.target.value as 'compact' | 'normal' | 'cozy')}
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full px-2 py-1 rounded border text-[11px] font-medium outline-none cursor-pointer ${
+                isLight
+                  ? 'bg-white border-gray-300 text-gray-800 focus:border-blue-500'
+                  : 'bg-[#151518] border-[#3a3a40] text-gray-200 focus:border-cyan-500'
+              }`}
+            >
+              <option value="compact">Compact</option>
+              <option value="normal">Normal</option>
+              <option value="cozy">Cozy</option>
+            </select>
           </div>
 
           <button

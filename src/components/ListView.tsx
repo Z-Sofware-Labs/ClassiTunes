@@ -72,23 +72,23 @@ export interface ColumnConfig {
 }
 
 const ALL_COLUMNS: ColumnConfig[] = [
-  { id: 'checkbox', label: '✔', defaultVisible: true, align: 'center', widthClass: 'w-8', sortKey: 'isChecked' as keyof Track },
+  { id: 'checkbox', label: '✔', defaultVisible: false, align: 'center', widthClass: 'w-8', sortKey: 'isChecked' as keyof Track },
   { id: 'trackNumber', label: '#', defaultVisible: true, align: 'center', widthClass: 'w-10', sortKey: 'trackNumber' },
   { id: 'title', label: 'Name', defaultVisible: true, align: 'left', widthClass: 'w-[26%]', sortKey: 'title' },
   { id: 'duration', label: 'Time', defaultVisible: true, align: 'right', widthClass: 'w-16', sortKey: 'duration' },
   { id: 'artist', label: 'Artist', defaultVisible: true, align: 'left', widthClass: 'w-[20%]', sortKey: 'artist' },
   { id: 'album', label: 'Album', defaultVisible: true, align: 'left', widthClass: 'w-[20%]', sortKey: 'album' },
   { id: 'genre', label: 'Genre', defaultVisible: true, align: 'left', widthClass: 'w-24', sortKey: 'genre' },
+  { id: 'year', label: 'Year', defaultVisible: true, align: 'center', widthClass: 'w-16', sortKey: 'year' },
+  { id: 'dateAdded', label: 'Date Added', defaultVisible: true, align: 'left', widthClass: 'w-28', sortKey: 'dateAdded' },
   { id: 'rating', label: 'Rating', defaultVisible: true, align: 'center', widthClass: 'w-24', sortKey: 'rating' },
   { id: 'playCount', label: 'Plays', defaultVisible: true, align: 'center', widthClass: 'w-16', sortKey: 'playCount' },
-  { id: 'year', label: 'Year', defaultVisible: false, align: 'center', widthClass: 'w-16', sortKey: 'year' },
   { id: 'bitrate', label: 'Bit Rate', defaultVisible: false, align: 'right', widthClass: 'w-20', sortKey: 'bitrate' },
   { id: 'sampleRate', label: 'Sample Rate', defaultVisible: false, align: 'right', widthClass: 'w-24', sortKey: 'sampleRate' },
-  { id: 'dateAdded', label: 'Date Added', defaultVisible: false, align: 'left', widthClass: 'w-28', sortKey: 'dateAdded' },
   { id: 'format', label: 'Kind', defaultVisible: false, align: 'center', widthClass: 'w-16', sortKey: 'format' },
 ];
 
-export const DEFAULT_VISIBLE: ColumnId[] = ['checkbox', 'trackNumber', 'title', 'duration', 'artist', 'album', 'genre', 'rating', 'playCount'];
+export const DEFAULT_VISIBLE: ColumnId[] = ['trackNumber', 'title', 'duration', 'artist', 'album', 'genre', 'year', 'dateAdded', 'rating', 'playCount'];
 export const ALL_COLUMN_IDS: ColumnId[] = ALL_COLUMNS.map(c => c.id);
 
 // Pre-allocated fast collator for massive library sorting (up to 10x faster than inline localeCompare)
@@ -593,7 +593,7 @@ const TrackRow = React.memo<TrackRowProps>(({
             e.stopPropagation();
             setContextMenuTrackId(isMenuOpen ? null : track.id);
           }}
-          className={`p-1 rounded ${
+          className={`px-1 py-0.5 rounded leading-none ${
             isSelected
               ? 'text-white hover:bg-white/20'
               : isLight
@@ -860,8 +860,8 @@ const ListViewComponent: React.FC<ListViewProps> = ({
     } catch (e) {}
   };
 
-  const pyClass = rowHeight === 'compact' ? 'py-0.5' : rowHeight === 'relaxed' ? 'py-1.5' : 'py-1';
-  const estimatedRowHeight = rowHeight === 'compact' ? 24 : rowHeight === 'relaxed' ? 32 : 28;
+  const pyClass = rowHeight === 'compact' ? 'py-1 leading-tight' : rowHeight === 'relaxed' ? 'py-2' : 'py-1.5';
+  const estimatedRowHeight = rowHeight === 'compact' ? 20 : rowHeight === 'relaxed' ? 28 : 24;
 
   const OVERSCAN = 12;
   const CHUNK_STEP = 10; // Mount 10 rows per swap (~6ms in prod, zero dropped frames)
@@ -921,16 +921,9 @@ const ListViewComponent: React.FC<ListViewProps> = ({
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          // If the user's saved list does not have 'checkbox' recorded yet (e.g. from older version),
-          // ensure 'checkbox' is placed at the front so it is visible by default
           const validIds = ALL_COLUMNS.map(c => c.id);
-          let filtered = parsed.filter((id: any) => validIds.includes(id));
-          if (!filtered.includes('checkbox')) {
-            filtered = ['checkbox', ...filtered];
-          } else if (filtered[0] !== 'checkbox') {
-            filtered = ['checkbox', ...filtered.filter(id => id !== 'checkbox')];
-          }
-          return filtered;
+          const filtered = parsed.filter((id: any) => validIds.includes(id));
+          if (filtered.length > 0) return filtered;
         }
       }
     } catch (e) {}
@@ -1479,7 +1472,7 @@ const ListViewComponent: React.FC<ListViewProps> = ({
   const [measuredRowHeight, setMeasuredRowHeight] = useState(estimatedRowHeight);
   const [tableHeaderHeight, setTableHeaderHeight] = useState(0);
 
-  const rowH = Math.max(20, measuredRowHeight || estimatedRowHeight || 28);
+  const rowH = Math.max(18, measuredRowHeight || estimatedRowHeight || 24);
   rowHRef.current = rowH;
   tableHeaderHeightRef.current = tableHeaderHeight;
   const startIndex = isVirtualizationActive
@@ -1511,7 +1504,7 @@ const ListViewComponent: React.FC<ListViewProps> = ({
     // matches real pixel height exactly on Linux/macOS/Windows (prevents scroll jumping).
     const sampleRow = container?.querySelector<HTMLTableRowElement>('tbody tr[id^="track-row-"]');
     const realH = sampleRow ? Math.round(sampleRow.getBoundingClientRect().height) : 0;
-    setMeasuredRowHeight(realH >= 20 ? realH : estimatedRowHeight);
+    setMeasuredRowHeight(realH >= 18 ? realH : estimatedRowHeight);
   }, [estimatedRowHeight, sortedTracks.length > 0]);
 
   const resetDragAndBoxSelection = useCallback(() => {
@@ -2051,29 +2044,23 @@ const ListViewComponent: React.FC<ListViewProps> = ({
             </div>
 
             <div className={`px-3 py-2 border-t border-b ${isLight ? 'border-gray-200 bg-gray-50/50' : 'border-white/10 bg-black/10'}`}>
-              <div className={`font-bold text-[10px] uppercase tracking-wider mb-1.5 ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
+              <label className={`block font-bold text-[10px] uppercase tracking-wider mb-1.5 ${isLight ? 'text-gray-500' : 'text-gray-400'}`}>
                 Row Height
-              </div>
-              <div className="flex rounded bg-black/5 dark:bg-black/30 p-0.5">
-                {(['compact', 'normal', 'relaxed'] as const).map((h) => (
-                  <button
-                    key={h}
-                    type="button"
-                    onClick={() => changeRowHeight(h)}
-                    className={`flex-1 py-1 text-[10px] rounded text-center capitalize transition-all ${
-                      rowHeight === h
-                        ? isLight
-                          ? 'bg-white text-blue-600 shadow-sm font-bold'
-                          : 'bg-[#3a3a3a] text-white shadow-sm font-semibold'
-                        : isLight
-                        ? 'text-gray-500 hover:text-gray-900 hover:bg-white/40'
-                        : 'text-gray-400 hover:text-white hover:bg-white/5'
-                    }`}
-                  >
-                    {h === 'relaxed' ? 'cozy' : h}
-                  </button>
-                ))}
-              </div>
+              </label>
+              <select
+                value={rowHeight}
+                onChange={(e) => changeRowHeight(e.target.value as 'compact' | 'normal' | 'relaxed')}
+                onClick={(e) => e.stopPropagation()}
+                className={`w-full px-2 py-1 rounded border text-[11px] font-medium outline-none cursor-pointer ${
+                  isLight
+                    ? 'bg-white border-gray-300 text-gray-800 focus:border-blue-500'
+                    : 'bg-[#151518] border-[#3a3a40] text-gray-200 focus:border-cyan-500'
+                }`}
+              >
+                <option value="compact">Compact</option>
+                <option value="normal">Normal</option>
+                <option value="relaxed">Cozy</option>
+              </select>
             </div>
 
             <div className={`border-t mt-1.5 pt-1 px-2 ${isLight ? 'border-gray-200' : 'border-white/10'}`}>
